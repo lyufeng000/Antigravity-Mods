@@ -5,6 +5,7 @@
  */
 (function () {
   'use strict';
+  if (typeof globalThis !== 'undefined' && globalThis.__AGY_ZH__) return;
   var DICT = /*__AGY_ZH_DICT__*/{};
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
 
@@ -22,7 +23,7 @@
     'script', 'style', 'noscript', 'template', 'pre', 'code', 'kbd', 'samp', 'textarea', 'input',
     '[contenteditable]:not([contenteditable="false"])', '.monaco-editor', '.xterm', '[data-agy-zh-skip]',
     '.agy-user-bubble', '[data-testid="user-message-bubble"]',
-    '[data-testid="live-user-turn"]', '[data-testid="live-agent-turn"]'
+    '[data-testid="live-user-turn"]', '[data-testid="live-agent-turn"]', '.msg-body'
   ].join(',');
   var MD_ALLOW_ANCESTOR = '[data-testid="toast-notification"],[data-testid="nux-card"]';
   // 命中 SKIP_BASE 但自身的 placeholder/title/aria-label 仍需翻译的元素（输入框本身是界面的一部分，只是内容不能动）

@@ -7,14 +7,14 @@
 - **必须完整留档**：严禁只修改安装目录（`resources/app.asar` 或 `resources/bin/language_server.exe`），也不允许把补丁逻辑散落成根目录单文件或临时脚本。所有改造必须沉淀为完整、独立、可反复构建与卸载的工程模块。
 - **按功能独立存放**：每个独立功能独占一个根目录子文件夹，统一使用全小写连字符命名 `agy-<feature>/`（如 `agy-periodic-model/`），职责单一、互不耦合。
 - **现有模块清单**：
-  - `agy-zh-cn/`：全量简体中文界面汉化与词典工具链
+  - `agy-zh-cn/`：全量简体中文界面汉化（含 `plugin://` Sidecar 面板注入）与词典工具链
   - `agy-weekly-quota/`：左下角多账号周额度插槽
   - `agy-file-menu/`：本地文件增强右键菜单
   - `agy-token-meter/`：输入框下方实时 `tok/s` 输出速度与 Tokens 用量
   - `agy-periodic-model/`：Gemini 4 元素周期表模型选择器（含二级菜单与周额度显示）
   - `agy-win-notify/`：Windows 系统通知点击跳转修复（绑定 AUMID、保活 Notification、修复 BaseWindow 派发与强制窗口前置）
   - `agy-zh-title/`：中文对话标题生成（`language_server.exe` 提示词原位替换）
-  - `agy-zh-steps/`：中文步骤与状态摘要生成（`language_server.exe` 9 处步骤清单、焦点状态及 UI 标签约束原位替换）
+  - `agy-zh-steps/`：中文步骤与状态摘要生成（`language_server.exe` 14 处步骤清单、焦点状态、UI 标签及 Swarm 留言板/派单/概览提示词原位替换）
   - `agy-compact-retitle/`：压缩后自动重命名标题（原生 `PreInvocation` + `Stop` 钩子插件）
   - 共享基础设施：`package.json`（根目录共享依赖 `@electron/asar` / `acorn` / `acorn-walk` / `jsdom`）、`.backup/`（纯净原包与元信息池）、`repatch-all.mjs`（9 项联合编排器）、`AGENTS.md`（Agent 生效引导流程）、`README.md`
 - **标准模块目录骨架**：新增或重构注入型功能模块时，须按如下结构落盘：
@@ -63,10 +63,11 @@ agy-<feature>/
 
 ## 3. 安全打补丁与验收门禁
 
-- **禁止强杀宿主进程**：严禁在脚本或终端内强杀正在运行的 `Antigravity.exe` 主进程。安装/替换必须通过 `node repatch-all.mjs`（利用 WMI `Win32_Process.Create` 脱离宿主进程树），等待用户手动关窗后自动完成替换与重开（`runningCount` 须排除不锁 `app.asar` 的 `sidecar_sdk/register_loader.js` 进程）。
-- **交付前双门禁**：每次修改任意补丁模块后，交付或提交前必须确认全部通过：
+- **禁止强杀宿主进程**：严禁在脚本或终端内强杀正在运行的 `Antigravity.exe` 主进程。安装/替换必须通过 `node repatch-all.mjs`（利用 WMI `Win32_Process.Create` 脱离宿主进程树），在后台持续等待 `Antigravity.exe` 与 `language_server.exe` 全部彻底关闭并释放句柄（**等待窗口统一设定为 12 小时**），待完全关闭后约 **3～5 秒**内自动完成替换并重开（`runningCount` 须排除不锁 `app.asar` 的 `sidecar_sdk/register_loader.js` 进程；重复执行会自动清理旧的后台等待进程）。
+- **交付前双门禁与默认排入生效流程**：每次修改任意补丁模块源码或词典后，交付前必须完成：
   1. 所属模块测试：`Set-Location <module>; npm.cmd test` 及根目录 `npm.cmd test` 全部通过；
-  2. 联合重打包预检：在根目录执行 `node repatch-all.mjs --dry-only` 全部预检通过，且不污染本地安装目录。
+  2. 联合重打包预检：在根目录执行 `node repatch-all.mjs --dry-only` 全部预检通过，且不污染本地安装目录；
+  3. 自动排入 12 小时彻底关闭等待生效：双门禁通过后，若涉及客户端文件改动，执行 `node repatch-all.mjs` 启动 12 小时后台等待任务（或无客户端运行时立即替换），并告知用户新任务 PID、12 小时等待窗口与日志路径，等用户随时手动彻底关闭 Antigravity 后自动完成替换并重开。
 
 ## 4. Git 仓库与隐私卫生
 

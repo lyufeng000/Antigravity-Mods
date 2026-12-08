@@ -36,8 +36,11 @@ export const WORK_ROOT = process.env.AGY_ZH_TEMP || path.join(TEMP_ROOT, 'agy-zh
 export const LOG_FILE = path.join(WORK_ROOT, 'patch.log');
 export const MARK_BEGIN = '/*AGY-ZH-BEGIN*/';
 export const MARK_END = '/*AGY-ZH-END*/';
+export const MAIN_MARK_BEGIN = '/*AGY-ZH-MAIN-BEGIN*/';
+export const MAIN_MARK_END = '/*AGY-ZH-MAIN-END*/';
 export const ANY_PATCH_RE = /\/\*AGY-[A-Z0-9_-]+-BEGIN\*\//;
 export const PRELOAD = 'dist/preload.js';
+export const MAIN_JS = 'dist/main.js';
 
 export function defaultDictPath(pluginDir = PLUGIN_DIR) {
   const zh = path.join(pluginDir, 'i18n', 'zh-CN.json');
@@ -67,6 +70,16 @@ export function defaultTranslatorPath(pluginDir = PLUGIN_DIR) {
   return candidates[0];
 }
 
+export function defaultSidecarMainPath(pluginDir = PLUGIN_DIR) {
+  const candidates = [
+    path.join(pluginDir, 'patcher', 'sidecar-main.js'),
+    path.join(SCRIPT_DIR, 'sidecar-main.js'),
+    path.resolve(SCRIPT_DIR, '..', 'resources', 'sidecar-main.js'),
+  ];
+  for (const c of candidates) if (fs.existsSync(c)) return c;
+  return candidates[0];
+}
+
 export function log(...a) {
   const line = `[${new Date().toISOString()}] ${a.join(' ')}`;
   console.log(a.join(' '));
@@ -83,9 +96,16 @@ export function rmWork(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-// asar 原样存储文件内容，直接搜索标记即可判断是否已打补丁
+// asar 原样存储文件内容，直接搜索标记即可判断是否已打补丁（需同时含 preload 与 sidecar main 注入块）
 export function isPatched(asarPath = ASAR) {
-  return fs.readFileSync(asarPath).includes(Buffer.from(MARK_BEGIN, 'latin1'));
+  const buf = fs.readFileSync(asarPath);
+  return buf.includes(Buffer.from(MARK_BEGIN, 'latin1')) && buf.includes(Buffer.from(MAIN_MARK_BEGIN, 'latin1'));
+}
+
+// 检测是否含任一汉化注入块（含仅 preload 的历史版本），用于安全卸载剥离
+export function hasAnyZhPatch(asarPath = ASAR) {
+  const buf = fs.readFileSync(asarPath);
+  return buf.includes(Buffer.from(MARK_BEGIN, 'latin1')) || buf.includes(Buffer.from(MAIN_MARK_BEGIN, 'latin1'));
 }
 
 // 检测 app.asar 是否已包含任一模块（如 AGY-ZH / AGY-QUOTA）的注入块，防止把已注入包误存为原版纯净备份
@@ -140,10 +160,11 @@ export function runningCount(exe = EXE) {
   }).length;
 }
 
-export async function waitExit(exe = EXE, timeoutMs = 30 * 60 * 1000) {
+export async function waitExit(exe = EXE, timeoutMs = 12 * 60 * 60 * 1000) {
   const t0 = Date.now();
   let n = runningCount(exe);
-  if (n) log(`等待 Antigravity 退出（${n} 个进程），最长 ${Math.round(timeoutMs / 60000)} 分钟…`);
+  const limitText = timeoutMs >= 3600000 && timeoutMs % 3600000 === 0 ? `${timeoutMs / 3600000} 小时` : `${Math.round(timeoutMs / 60000)} 分钟`;
+  if (n) log(`等待 Antigravity 退出（${n} 个进程），最长 ${limitText}…`);
   while (n) {
     if (Date.now() - t0 > timeoutMs) throw new Error('等待 Antigravity 退出超时');
     await new Promise((r) => setTimeout(r, 2000));

@@ -51,13 +51,22 @@ async function callConversationService(method, body, { lsAddress, csrfToken, fet
   });
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`${method} failed (${res.status}): ${text}`);
+    const err = new Error(`${method} failed (${res.status}): ${text}`);
+    err.status = res.status;
+    err.body = text;
+    throw err;
   }
   return text ? JSON.parse(text) : {};
 }
 
+function isNotFoundError(err) {
+  if (err?.status === 404) return true;
+  const body = String(err?.body || err?.message || '');
+  return /\b404\b/.test(body) || /not_found/i.test(body);
+}
+
 /**
- * 跳过子代理会话后，调用本地 ConversationService 更新当前对话标题。
+ * 跳过子代理与无独立标题的旁聊会话后，调用本地 ConversationService 更新当前对话标题。
  */
 export async function updateConversationTitle({
   title,
@@ -70,11 +79,19 @@ export async function updateConversationTitle({
     throw new Error('缺少必需参数：ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN / ANTIGRAVITY_CONVERSATION_ID');
   }
   const cleanTitle = sanitizeTitle(title);
-  const conv = await callConversationService(
-    'GetConversation',
-    { conversationId },
-    { lsAddress, csrfToken, fetchImpl },
-  );
+  let conv;
+  try {
+    conv = await callConversationService(
+      'GetConversation',
+      { conversationId },
+      { lsAddress, csrfToken, fetchImpl },
+    );
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      return { skipped: true, reason: 'not_found' };
+    }
+    throw err;
+  }
   if (conv?.metadata?.parentConversationId) {
     return { skipped: true, reason: 'child_conversation' };
   }
@@ -129,7 +146,11 @@ async function runCli() {
     conversationId,
   });
   if (result.skipped) {
-    console.log('SKIP: child conversation');
+    if (result.reason === 'not_found') {
+      console.log('SKIP: conversation not found (side question / ephemeral)');
+    } else {
+      console.log('SKIP: child conversation');
+    }
     return;
   }
   console.log(`OK: "${result.oldTitle}" -> "${result.newTitle}"`);

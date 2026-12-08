@@ -572,3 +572,143 @@ test('4 个固定 action 分发完整闭环（全 Mock 无弹窗副作用，覆�
   const resUnknownAction = await handler({}, { action: 'unknown-op', target: existingMd });
   assert.deepEqual(toHostPlain(resUnknownAction), { ok: false, error: 'unknown_action' });
 });
+
+function buildMinimalPeBuffer(subsystem, magic = 0x020b) {
+  const peOffset = 0x80;
+  const buf = Buffer.alloc(peOffset + 96);
+  buf[0] = 0x4d; // 'M'
+  buf[1] = 0x5a; // 'Z'
+  buf.writeUInt32LE(peOffset, 0x3c);
+  buf[peOffset] = 0x50; // 'P'
+  buf[peOffset + 1] = 0x45; // 'E'
+  buf[peOffset + 2] = 0x00;
+  buf[peOffset + 3] = 0x00;
+  buf.writeUInt16LE(magic, peOffset + 24);
+  buf.writeUInt16LE(subsystem, peOffset + 92);
+  return buf;
+}
+
+test('Windows 下 open-with-default-app 对 .cmd/.bat 与控制台 .exe 优先用 Windows Terminal 启动，GUI .exe 与缺失 wt.exe 自动回退', async (t) => {
+  const tempDir = createTempDir(t);
+  const scriptDir = path.join(tempDir, '脚本 目录');
+  fs.mkdirSync(scriptDir, { recursive: true });
+
+  const cmdFile = path.join(scriptDir, 'run build.cmd');
+  const batFile = path.join(scriptDir, 'deploy.bat');
+  const cuiExe = path.join(scriptDir, 'cli-tool.exe');
+  const guiExe = path.join(scriptDir, 'gui-app.exe');
+  const badExe = path.join(scriptDir, 'broken.exe');
+
+  fs.writeFileSync(cmdFile, '@echo off\r\necho hi\r\n', 'utf8');
+  fs.writeFileSync(batFile, '@echo off\r\n', 'utf8');
+  fs.writeFileSync(cuiExe, buildMinimalPeBuffer(3, 0x020b));
+  fs.writeFileSync(guiExe, buildMinimalPeBuffer(2, 0x010b));
+  fs.writeFileSync(badExe, 'not a pe file', 'utf8');
+
+  const { api } = bootMainIpcInVm();
+
+  // 1. PE 头部子系统识别
+  assert.equal(api.isWindowsConsoleExe(cuiExe), true);
+  assert.equal(api.isWindowsConsoleExe(guiExe), false);
+  assert.equal(api.isWindowsConsoleExe(badExe), false);
+  assert.equal(api.isWindowsConsoleExe(cmdFile), false);
+
+  // 2. wt.exe 探测优先级（LOCALAPPDATA -> PATH）
+  const mockWt = 'C:\\Users\\Alice\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe';
+  assert.equal(
+    api.resolveWindowsTerminalExe({
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local', PATH: 'D:\\Tools' },
+      existsSync: (p) => p === mockWt,
+    }),
+    mockWt
+  );
+  assert.equal(
+    api.resolveWindowsTerminalExe({
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local', PATH: '"D:\\Tools";E:\\Bin' },
+      existsSync: (p) => p === 'D:\\Tools\\wt.exe',
+    }),
+    'D:\\Tools\\wt.exe'
+  );
+
+  // 3. open-with-default-app 路由验证（全 Mock，无真实弹窗）
+  const openedPaths = [];
+  const spawnedCalls = [];
+  const electronMock = {
+    shell: {
+      showItemInFolder: () => {},
+      openPath: async (p) => {
+        openedPaths.push(p);
+        return '';
+      },
+    },
+    clipboard: { writeText: () => {} },
+  };
+
+  const wtHandler = api.createExecHandler({
+    electron: electronMock,
+    platform: 'win32',
+    env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+    fs: {
+      existsSync: (p) => p === mockWt || fs.existsSync(p),
+      openSync: (...a) => fs.openSync(...a),
+      readSync: (...a) => fs.readSync(...a),
+      closeSync: (...a) => fs.closeSync(...a),
+    },
+    childProcess: {
+      spawn: (exe, args, opts) => {
+        spawnedCalls.push({ exe, args, opts });
+        return { on: () => {}, unref: () => {} };
+      },
+    },
+  });
+
+  // 3a. .cmd -> wt.exe -d <scriptDir> -- cmd.exe /c <cmdFile>
+  const resCmd = await wtHandler({}, { action: 'open-with-default-app', target: cmdFile });
+  assert.deepEqual(toHostPlain(resCmd), { ok: true, path: cmdFile, terminal: mockWt });
+  assert.equal(openedPaths.length, 0);
+  assert.equal(spawnedCalls.length, 1);
+  assert.equal(spawnedCalls[0].exe, mockWt);
+  assert.deepEqual(toHostPlain(spawnedCalls[0].args), ['-d', scriptDir, '--', 'cmd.exe', '/c', cmdFile]);
+  assert.equal(spawnedCalls[0].opts.cwd, scriptDir);
+  assert.equal(spawnedCalls[0].opts.detached, true);
+  assert.equal(spawnedCalls[0].opts.windowsHide, false);
+
+  // 3b. .bat -> wt.exe -d <scriptDir> -- cmd.exe /c <batFile>
+  const resBat = await wtHandler({}, { action: 'open-with-default-app', target: batFile });
+  assert.deepEqual(toHostPlain(resBat), { ok: true, path: batFile, terminal: mockWt });
+  assert.deepEqual(toHostPlain(spawnedCalls[1].args), ['-d', scriptDir, '--', 'cmd.exe', '/c', batFile]);
+
+  // 3c. 控制台 .exe -> wt.exe -d <scriptDir> -- <cuiExe>
+  const resCui = await wtHandler({}, { action: 'open-with-default-app', target: cuiExe });
+  assert.deepEqual(toHostPlain(resCui), { ok: true, path: cuiExe, terminal: mockWt });
+  assert.deepEqual(toHostPlain(spawnedCalls[2].args), ['-d', scriptDir, '--', cuiExe]);
+  assert.equal(spawnedCalls[2].opts.cwd, scriptDir);
+
+  // 3d. GUI .exe -> 不进 wt.exe，走 shell.openPath
+  const resGui = await wtHandler({}, { action: 'open-with-default-app', target: guiExe });
+  assert.deepEqual(toHostPlain(resGui), { ok: true, path: guiExe });
+  assert.deepEqual(openedPaths, [guiExe]);
+  assert.equal(spawnedCalls.length, 3);
+
+  // 3e. 未安装 wt.exe 时，.cmd 与控制台 .exe 自动回退 shell.openPath
+  openedPaths.length = 0;
+  const noWtHandler = api.createExecHandler({
+    electron: electronMock,
+    platform: 'win32',
+    env: {},
+    fs: {
+      existsSync: (p) => fs.existsSync(p),
+      openSync: (...a) => fs.openSync(...a),
+      readSync: (...a) => fs.readSync(...a),
+      closeSync: (...a) => fs.closeSync(...a),
+    },
+    childProcess: {
+      spawn: () => { throw new Error('should not spawn without wt.exe'); },
+    },
+  });
+  const resFallbackCmd = await noWtHandler({}, { action: 'open-with-default-app', target: cmdFile });
+  assert.deepEqual(toHostPlain(resFallbackCmd), { ok: true, path: cmdFile });
+  const resFallbackCui = await noWtHandler({}, { action: 'open-with-default-app', target: cuiExe });
+  assert.deepEqual(toHostPlain(resFallbackCui), { ok: true, path: cuiExe });
+  assert.deepEqual(openedPaths, [cmdFile, cuiExe]);
+});

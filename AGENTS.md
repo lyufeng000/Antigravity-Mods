@@ -5,7 +5,7 @@
 ## 核心铁律
 
 1. **禁止把命令行甩给用户自己跑**：不得回复“请运行某某命令”，必须由 Agent 直接执行并把可读结果呈现给用户。
-2. **绝不强杀正在运行的客户端进程**：严禁 kill `Antigravity.exe` 主进程。仅当本次修改涉及 `app.asar` 或 `language_server.exe` 且客户端正在运行时，才让 `repatch-all.mjs` 通过 WMI（`Win32_Process.Create`）脱离进程树在后台待命，然后明确提示用户手动关闭全部 Antigravity 窗口，等待 3～5 秒自动完成替换并重开。
+2. **绝不强杀正在运行的客户端进程**：严禁 kill `Antigravity.exe` 主进程。仅当本次修改涉及 `app.asar` 或 `language_server.exe` 且客户端正在运行时，才让 `repatch-all.mjs` 通过 WMI（`Win32_Process.Create`）脱离进程树在后台待命（**等待窗口统一设定为 12 小时**，持续监测直至全部 `Antigravity.exe` 与 `language_server.exe` 彻底关闭），然后明确提示用户手动关闭全部 Antigravity 窗口，待彻底关闭后约 3～5 秒自动完成替换并重开。
 3. **不越权修改源码**：日常生效、启用、卸载流程禁止擅自修改 `agy-*` 源码文件；仅在用户明确要求新增功能、修改源码或修复上游更新导致的特征失效时，再读取 [DEV_GUIDE.md](./DEV_GUIDE.md) 切入开发模式。
 
 ---
@@ -27,14 +27,14 @@
 
 | 短 ID | 补丁名称 | 能力说明 | 生效目标 | 是否需关窗重开 |
 | :--- | :--- | :--- | :--- | :--- |
-| `zh-cn` | 全量简体中文界面 | Antigravity 界面全量汉化与动态文本翻译 | `app.asar` | 是 |
+| `zh-cn` | 全量简体中文界面 | Antigravity 界面全量汉化（含 Swarm 等 `plugin://` Sidecar 面板）与动态文本翻译 | `app.asar` | 是 |
 | `weekly-quota` | 左下角周额度插槽 | 在设置按钮上方展示当前及已记录账号周额度（0 主动请求） | `app.asar` | 是 |
 | `file-menu` | 本地文件增强右键菜单 | 支持复制、复制路径、资源管理器定位与默认浏览器/程序打开 | `app.asar` | 是 |
 | `token-meter` | 实时 Tokens 与速度统计 | 输入框下方实时展示 `tok/s` 输出速度、上下文占比与日/周消耗 | `app.asar` | 是 |
 | `periodic-model` | 周期表模型选择器 | Gemini 4 元素周期表交互、分桶周额度饼图与同档位等效月 API 费用 | `app.asar` | 是 |
 | `win-notify` | Windows 通知点击跳转 | 绑定匹配 `AppUserModelId`、修复多窗口点击跳转与焦点前置 | `app.asar` | 是 |
 | `zh-title` | 中文对话标题 | 原位替换对话标题生成提示词，新对话源头输出简体中文标题 | `language_server.exe` | 是 |
-| `zh-steps` | 中文步骤与状态卡片 | 原位替换 9 处步骤清单、焦点状态及工具标签约束为简体中文 | `language_server.exe` | 是 |
+| `zh-steps` | 中文步骤与状态卡片 | 原位替换 14 处步骤清单、焦点状态、工具标签及 Swarm 留言板/派单/概览提示词为简体中文 | `language_server.exe` | 是 |
 | `compact-retitle` | 压缩后自动重命名 | 自动或 `/compact` 压缩后唤醒并更新中文对话标题（原生插件钩子） | `~/.gemini/config/plugins/` | **否（即时生效）** |
 
 ---
@@ -87,7 +87,7 @@
    - 命令同步完成，直接告知已即时生效，**无需关闭或重启 Antigravity**。
 2. **涉及 `app.asar` 或 `language_server.exe`**：
    - 若客户端当前未运行：命令同步完成替换并自动拉起客户端；
-   - 若客户端当前正在运行：命令已启动脱离宿主进程树的后台等待任务，必须**明确提醒用户现在手动关闭全部 Antigravity 窗口**，后台会在关闭后约 **3～5 秒**自动完成替换并重新打开客户端，同时告知日志路径（默认 `%TEMP%` 或 `D:\Data\.temp\agy-repatch\repatch.log`）。
+   - 若客户端当前正在运行：命令已启动脱离宿主进程树的后台等待任务（**等待窗口为 12 小时**，持续等待全部 `Antigravity.exe` 与 `language_server.exe` 彻底关闭并释放句柄），必须**明确提醒用户手动关闭全部 Antigravity 窗口**，待彻底关闭后约 **3～5 秒**自动完成替换并重新打开客户端，同时告知日志路径（默认 `%TEMP%` 或 `D:\Data\.temp\agy-repatch\repatch.log`）。
 3. **验收与回滚兜底**：
    - 告知用户重开后可直观检查的验收点（中文界面、左下角周额度、周期表模型按钮、通知点击唤醒、新建对话中文标题与步骤卡片等）；
    - 若使用中发现任何异常，告知用户只要对 Agent 说“还原官方原版”即可一键无损恢复。

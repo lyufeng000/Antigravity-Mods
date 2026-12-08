@@ -1,6 +1,8 @@
 // 原位等长替换 language_server.exe 内置步骤清单、状态摘要及辅助标签描述，并支持共存感知无损还原。
 // 用法：node patch.mjs [--dry-run] [--wait-exit] [--relaunch]
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { ASAR, EXE, LS_EXE, appInfo } from './lib/app.mjs';
 import {
   META_FILE, log, sha256Buffer, sha256WithReplacements,
@@ -54,12 +56,33 @@ function assertInspectSafe(info, actionLabel) {
   }
 }
 
+function invalidateBuiltinChecksum(checksumFile) {
+  if (!checksumFile) return;
+  try {
+    if (fs.existsSync(checksumFile)) {
+      fs.rmSync(checksumFile, { force: true });
+      log(`已清除内置技能解包缓存标记：${checksumFile}`);
+    }
+  } catch (e) {
+    log(`警告：清除内置技能解包缓存标记失败（${checksumFile}）：${e.message}`);
+  }
+}
+
+function resolveBuiltinChecksumTarget(lsPath, builtinChecksumFile) {
+  if (builtinChecksumFile) return builtinChecksumFile;
+  if (path.resolve(lsPath) === path.resolve(LS_EXE)) {
+    return path.join(os.homedir(), '.gemini', 'antigravity', 'builtin', '.checksum');
+  }
+  return null;
+}
+
 export function applyLsStepsPatch({
   lsPath = LS_EXE,
   metaFile = META_FILE,
   version = null,
   dryRun = false,
   targets = TARGETS,
+  builtinChecksumFile = null,
 } = {}) {
   validateTargets(targets);
   if (!fs.existsSync(lsPath)) throw new Error(`找不到 ${lsPath}`);
@@ -144,6 +167,7 @@ export function applyLsStepsPatch({
   if (after.status !== 'patched') {
     throw new Error(`写入后校验异常：status=${after.status}`);
   }
+  invalidateBuiltinChecksum(resolveBuiltinChecksumTarget(lsPath, builtinChecksumFile));
   log(`中文步骤与状态补丁注入完成（共替换 ${ranges.length} 处，最新覆盖 ${after.patchedCount}/${after.totalCount}）`);
   return {
     changed: true,
@@ -163,6 +187,7 @@ export function restoreLsStepsPatch({
   version = null,
   dryRun = false,
   targets = TARGETS,
+  builtinChecksumFile = null,
 } = {}) {
   validateTargets(targets);
   if (!fs.existsSync(lsPath)) throw new Error(`找不到 ${lsPath}`);
@@ -249,6 +274,7 @@ export function restoreLsStepsPatch({
     throw new Error(`还原后校验异常：status=${after.status}`);
   }
   removeMeta(metaFile);
+  invalidateBuiltinChecksum(resolveBuiltinChecksumTarget(lsPath, builtinChecksumFile));
   log(`已还原 language_server.exe 原始步骤与状态描述（共还原 ${ranges.length} 处）`);
   return {
     changed: true,

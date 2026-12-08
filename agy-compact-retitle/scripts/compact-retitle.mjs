@@ -3,7 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = await import('node:sqlite'));
+} catch {
+  DatabaseSync = null;
+}
+
 const DEFAULT_MAX_INITIAL_AGE_MS = 10 * 60 * 1000;
+const SIDE_QUESTION_TRAJECTORY_TYPE = 22;
 const ALLOWED_STOP_REASONS = new Set([
   '',
   undefined,
@@ -129,6 +137,122 @@ function defaultSetTitlePath() {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'set-title.mjs');
 }
 
+function dirBeforeSegment(filePath, segment) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  const resolved = path.resolve(filePath);
+  const parts = resolved.split(path.sep);
+  const isWin = process.platform === 'win32';
+  const target = isWin ? segment.toLowerCase() : segment;
+  let idx = -1;
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const cur = isWin ? parts[i].toLowerCase() : parts[i];
+    if (cur === target) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx <= 0) return null;
+  let prefix = parts.slice(0, idx).join(path.sep);
+  if (!prefix) {
+    return path.parse(resolved).root || null;
+  }
+  if (prefix.endsWith(':')) {
+    prefix += path.sep;
+  }
+  return prefix;
+}
+
+/**
+ * 根据钩子载荷路径或环境变量推导 Antigravity appDataDir（形如 ~/.gemini/antigravity）。
+ */
+export function resolveAppDataDir(payload, env = process.env) {
+  return (
+    dirBeforeSegment(payload?.transcriptPath, 'brain') ||
+    dirBeforeSegment(payload?.artifactDirectoryPath, 'brain') ||
+    dirBeforeSegment(env?.PLUGIN_DATA, 'plugin_data') ||
+    env?.ANTIGRAVITY_APP_DATA_DIR ||
+    null
+  );
+}
+
+/**
+ * 识别无独立标题的会话类型（/btw 旁聊、子代理会话），命中正向特征时返回跳过原因，否则返回 null。
+ */
+export function detectNonTitleableConversation(payload, opts = {}) {
+  if (!payload || !payload.conversationId) {
+    return null;
+  }
+
+  if (
+    payload.parentConversationId ||
+    (payload.rootConversationId && payload.rootConversationId !== payload.conversationId)
+  ) {
+    return 'child_conversation';
+  }
+
+  const appDataDir =
+    opts.appDataDir !== undefined ? opts.appDataDir : resolveAppDataDir(payload, opts.env || process.env);
+  if (!appDataDir || !DatabaseSync) {
+    return null;
+  }
+
+  const convId = String(payload.conversationId);
+  const safeBase = path.basename(convId) === convId && !convId.includes('..');
+
+  try {
+    if (safeBase) {
+      const convDbPath = path.join(appDataDir, 'conversations', `${convId}.db`);
+      if (fs.existsSync(convDbPath)) {
+        const db = new DatabaseSync(convDbPath, { readOnly: true, timeout: 500 });
+        try {
+          const row = db.prepare('SELECT trajectory_type FROM trajectory_meta LIMIT 1').get();
+          if (Number(row?.trajectory_type) === SIDE_QUESTION_TRAJECTORY_TYPE) {
+            return 'side_question';
+          }
+        } finally {
+          db.close();
+        }
+      }
+    }
+
+    const summariesDbPath = path.join(appDataDir, 'conversation_summaries.db');
+    if (fs.existsSync(summariesDbPath)) {
+      const db = new DatabaseSync(summariesDbPath, { readOnly: true, timeout: 500 });
+      try {
+        try {
+          const parentRow = db
+            .prepare('SELECT parent_id FROM conversation_parents WHERE conversation_id = ? LIMIT 1')
+            .get(convId);
+          if (parentRow) {
+            return 'side_question';
+          }
+        } catch {
+          // 忽略旧版本缺失该表的情况
+        }
+
+        try {
+          const sumRow = db
+            .prepare(
+              'SELECT parent_conversation_id, nesting_depth FROM conversation_summaries WHERE conversation_id = ? LIMIT 1',
+            )
+            .get(convId);
+          if (sumRow && (sumRow.parent_conversation_id || Number(sumRow.nesting_depth) > 0)) {
+            return 'child_conversation';
+          }
+        } catch {
+          // 忽略旧版本缺失该表或字段的情况
+        }
+      } finally {
+        db.close();
+      }
+    }
+  } catch {
+    // 只读探测失败时 fail-open，交给后续常规流程或 set-title 兜底
+  }
+
+  return null;
+}
+
 /**
  * 处理 PreInvocation / Stop 钩子请求并返回符合 Antigravity 契约的 JSON 对象。
  */
@@ -147,6 +271,13 @@ export function handleHookEvent(payload, opts = {}) {
     if (!ALLOWED_STOP_REASONS.has(payload.terminationReason)) {
       return {};
     }
+  }
+
+  if (
+    payload.parentConversationId ||
+    (payload.rootConversationId && payload.rootConversationId !== payload.conversationId)
+  ) {
+    return {};
   }
 
   let stat;
@@ -199,6 +330,18 @@ export function handleHookEvent(payload, opts = {}) {
       lastHandledStep: latest.stepIndex,
       lastFileSize: stat.size,
       lastMtimeMs: stat.mtimeMs,
+      updatedAt: nowMs,
+    });
+    return {};
+  }
+
+  const skipReason = detectNonTitleableConversation(payload, opts);
+  if (skipReason) {
+    writeStateAtomic(stateFile, {
+      lastHandledStep: latest.stepIndex,
+      lastFileSize: stat.size,
+      lastMtimeMs: stat.mtimeMs,
+      skippedReason: skipReason,
       updatedAt: nowMs,
     });
     return {};

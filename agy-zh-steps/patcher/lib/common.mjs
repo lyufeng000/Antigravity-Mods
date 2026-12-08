@@ -144,10 +144,12 @@ export function runningLsCount(lsExe = LS_EXE) {
   return rows.filter(({ p }) => p === '?' || path.resolve(p).toLowerCase() === target).length;
 }
 
-export async function waitExit(exe = EXE, timeoutMs = 30 * 60 * 1000) {
+const formatWait = (ms) => (ms >= 3600000 && ms % 3600000 === 0 ? `${ms / 3600000} 小时` : `${Math.round(ms / 60000)} 分钟`);
+
+export async function waitExit(exe = EXE, timeoutMs = 12 * 60 * 60 * 1000) {
   const t0 = Date.now();
   let n = runningAppCount(exe);
-  if (n) log(`等待 Antigravity 退出（${n} 个进程），最长 ${Math.round(timeoutMs / 60000)} 分钟…`);
+  if (n) log(`等待 Antigravity 退出（${n} 个进程），最长 ${formatWait(timeoutMs)}…`);
   while (n) {
     if (Date.now() - t0 > timeoutMs) throw new Error('等待 Antigravity 退出超时');
     await new Promise((r) => setTimeout(r, 2000));
@@ -156,10 +158,10 @@ export async function waitExit(exe = EXE, timeoutMs = 30 * 60 * 1000) {
   if (Date.now() - t0 > 100) await new Promise((r) => setTimeout(r, 1500));
 }
 
-export async function waitLsExit(lsExe = LS_EXE, timeoutMs = 30 * 60 * 1000) {
+export async function waitLsExit(lsExe = LS_EXE, timeoutMs = 12 * 60 * 60 * 1000) {
   const t0 = Date.now();
   let n = runningLsCount(lsExe);
-  if (n) log(`等待 language_server.exe 退出（${n} 个进程），最长 ${Math.round(timeoutMs / 60000)} 分钟…`);
+  if (n) log(`等待 language_server.exe 退出（${n} 个进程），最长 ${formatWait(timeoutMs)}…`);
   while (n) {
     if (Date.now() - t0 > timeoutMs) throw new Error('等待 language_server.exe 退出超时');
     await new Promise((r) => setTimeout(r, 2000));
@@ -168,12 +170,12 @@ export async function waitLsExit(lsExe = LS_EXE, timeoutMs = 30 * 60 * 1000) {
   if (Date.now() - t0 > 100) await new Promise((r) => setTimeout(r, 1500));
 }
 
-export async function waitAllExit({ exe = EXE, lsExe = LS_EXE, timeoutMs = 30 * 60 * 1000 } = {}) {
+export async function waitAllExit({ exe = EXE, lsExe = LS_EXE, timeoutMs = 12 * 60 * 60 * 1000 } = {}) {
   const t0 = Date.now();
   let appN = runningAppCount(exe);
   let lsN = runningLsCount(lsExe);
   if (appN || lsN) {
-    log(`等待 Antigravity（${appN}）与 language_server.exe（${lsN}）退出，最长 ${Math.round(timeoutMs / 60000)} 分钟…`);
+    log(`等待 Antigravity（${appN}）与 language_server.exe（${lsN}）退出，最长 ${formatWait(timeoutMs)}…`);
   }
   while (appN || lsN) {
     if (Date.now() - t0 > timeoutMs) throw new Error('等待 Antigravity 相关进程退出超时');

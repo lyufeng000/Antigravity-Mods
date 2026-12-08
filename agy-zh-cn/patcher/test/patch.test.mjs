@@ -24,8 +24,11 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
 const run = (script, ...args) => spawnSync(process.execPath, [path.join(PATCHER, script), ...args], { env, encoding: 'utf8' });
 // @electron/asar 按路径缓存包头，文件被替换后必须清缓存
 const preloadOf = (f) => { asar.uncacheAll(); return asar.extractFile(f, 'dist/preload.js').toString('utf8'); };
+const mainOf = (f) => { asar.uncacheAll(); return asar.extractFile(f, 'dist/main.js').toString('utf8'); };
 const marks = (s) => s.split('/*AGY-ZH-BEGIN*/').length - 1;
+const mainMarks = (s) => s.split('/*AGY-ZH-MAIN-BEGIN*/').length - 1;
 const ORIGINAL_PRELOAD = '"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nconst electron_1 = require("electron");\n';
+const ORIGINAL_MAIN = 'console.log("main");\n';
 let origHash;
 
 before(async () => {
@@ -58,6 +61,7 @@ test('patch --dry-run：在临时目录完成注入与校验，不改安装目�
   assert.ok(!fs.existsSync(path.join(ROOT, 'backup')), 'dry-run 不应创建备份');
   const out = path.join(ROOT, 'work', 'dry', 'out', 'app.asar');
   assert.equal(marks(preloadOf(out)), 1);
+  assert.equal(mainMarks(mainOf(out)), 1);
   assert.ok(fs.existsSync(path.join(ROOT, 'work', 'patch.log')));
 });
 
@@ -65,8 +69,11 @@ test('patch：真实注入（伪安装目录）、备份唯一、重复注入保
   const r1 = run('patch.mjs', '--dict', DICT);
   assert.equal(r1.status, 0, r1.stdout + r1.stderr);
   const once = preloadOf(ASAR);
+  const onceMain = mainOf(ASAR);
   assert.equal(marks(once), 1);
+  assert.equal(mainMarks(onceMain), 1);
   assert.ok(once.startsWith(ORIGINAL_PRELOAD.trimEnd()));
+  assert.ok(onceMain.startsWith(ORIGINAL_MAIN.trimEnd()));
   const backups = fs.readdirSync(path.join(ROOT, 'backup'));
   assert.deepEqual(backups, ['app.asar.9.9.9']);
   assert.equal(sha(path.join(ROOT, 'backup', backups[0])), origHash);
@@ -74,8 +81,11 @@ test('patch：真实注入（伪安装目录）、备份唯一、重复注入保
   const r2 = run('patch.mjs', '--dict', DICT);
   assert.equal(r2.status, 0, r2.stdout + r2.stderr);
   const twice = preloadOf(ASAR);
-  assert.equal(marks(twice), 1, '注入块只能出现一次');
-  assert.equal(twice, once, '重复注入结果应完全一致');
+  const twiceMain = mainOf(ASAR);
+  assert.equal(marks(twice), 1, 'preload 注入块只能出现一次');
+  assert.equal(mainMarks(twiceMain), 1, 'main 注入块只能出现一次');
+  assert.equal(twice, once, '重复注入 preload 结果应完全一致');
+  assert.equal(twiceMain, onceMain, '重复注入 main 结果应完全一致');
   assert.deepEqual(fs.readdirSync(path.join(ROOT, 'backup')), ['app.asar.9.9.9']);
   assert.equal(sha(path.join(ROOT, 'backup', 'app.asar.9.9.9')), origHash, '备份不应被已打补丁的文件覆盖');
 
@@ -114,11 +124,43 @@ test('check：报告版本、补丁状态、备份与词典条数', () => {
   assert.ok(j.dict.exact.translated > 5);
 });
 
-test('restore：还原为原件；版本不一致时提示无需还原', () => {
+test('restore：还原为原件；共存其他补丁时仅剥离 preload 与 main 汉化块；版本不一致时提示无需还原', () => {
   const r = run('restore.mjs');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(sha(ASAR), origHash);
+  assert.equal(marks(preloadOf(ASAR)), 0);
+  assert.equal(mainMarks(mainOf(ASAR)), 0);
   assert.match(run('restore.mjs').stdout, /未打补丁，无需还原/);
+
+  // 模拟与其他补丁共存时的剥离路径（先注入汉化，再在临时包里模拟追加另一补丁标记）
+  assert.equal(run('patch.mjs', '--dict', DICT).status, 0);
+  const fakeOtherSrc = path.join(ROOT, 'other-coexist');
+  fs.rmSync(fakeOtherSrc, { recursive: true, force: true });
+  asar.uncacheAll();
+  asar.extractAll(ASAR, fakeOtherSrc);
+  const mainFile = path.join(fakeOtherSrc, 'dist', 'main.js');
+  fs.writeFileSync(mainFile, fs.readFileSync(mainFile, 'utf8') + '\n/*AGY-OTHER-BEGIN*/\n/*AGY-OTHER-END*/\n');
+  const bOther = fakeOtherSrc.split(path.sep).join('/');
+  const unpackOther = `{${bOther}/node_modules/chrome-devtools-mcp/**,${bOther}/node_modules/chrome-devtools-mcp/.hidden/x.txt}`;
+  const mkOther = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import * as asar from '@electron/asar'; await asar.createPackageWithOptions(${JSON.stringify(fakeOtherSrc)}, ${JSON.stringify(ASAR)}, { unpack: ${JSON.stringify(unpackOther)} });`],
+  { cwd: PATCHER, encoding: 'utf8' });
+  assert.equal(mkOther.status, 0, mkOther.stderr);
+  const rCo = run('restore.mjs');
+  assert.equal(rCo.status, 0, rCo.stdout + rCo.stderr);
+  assert.equal(marks(preloadOf(ASAR)), 0);
+  assert.equal(mainMarks(mainOf(ASAR)), 0);
+  assert.ok(mainOf(ASAR).includes('/*AGY-OTHER-BEGIN*/'));
+
+  // 还原成干净包再测自动更新版本不一致路径
+  fs.rmSync(path.join(ROOT, 'backup'), { recursive: true, force: true });
+  const cleanSrc = path.join(ROOT, 'src');
+  const bClean = cleanSrc.split(path.sep).join('/');
+  const unpackClean = `{${bClean}/node_modules/chrome-devtools-mcp/**,${bClean}/node_modules/chrome-devtools-mcp/.hidden/x.txt}`;
+  const mkClean = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import * as asar from '@electron/asar'; await asar.createPackageWithOptions(${JSON.stringify(cleanSrc)}, ${JSON.stringify(ASAR)}, { unpack: ${JSON.stringify(unpackClean)} });`],
+  { cwd: PATCHER, encoding: 'utf8' });
+  assert.equal(mkClean.status, 0, mkClean.stderr);
 
   // 模拟自动更新：再打补丁，然后把备份改成旧版本号
   assert.equal(run('patch.mjs', '--dict', DICT).status, 0);

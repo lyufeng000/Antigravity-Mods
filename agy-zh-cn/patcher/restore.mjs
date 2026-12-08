@@ -6,10 +6,10 @@ import { execFileSync } from 'node:child_process';
 import { ASAR, EXE, appInfo } from './lib/app.mjs';
 import { loadDep } from './lib/deps.mjs';
 import {
-  WORK_ROOT, PRELOAD, ANY_PATCH_RE,
-  log, rmWork, isPatched, hasAnyPatch, headerFiles, runningCount, waitExit, relaunch, backupList, replaceFile, isEntry, parseArgs,
+  WORK_ROOT, PRELOAD, MAIN_JS, ANY_PATCH_RE,
+  log, rmWork, hasAnyZhPatch, hasAnyPatch, headerFiles, runningCount, waitExit, relaunch, backupList, replaceFile, isEntry, parseArgs,
 } from './lib/common.mjs';
-import { stripBlock, unpackGlob, syncExecutable, compareHeaders } from './patch.mjs';
+import { stripBlock, stripMainBlock, unpackGlob, syncExecutable, compareHeaders } from './patch.mjs';
 
 const asar = loadDep('@electron/asar');
 const args = parseArgs();
@@ -27,6 +27,13 @@ async function stripOnlyZhBlock() {
     fs.writeFileSync(preloadFile, clean.replace(/\s*$/, '\n'));
     execFileSync(process.execPath, ['--check', preloadFile], { stdio: 'pipe' });
 
+    const mainFile = path.join(extractDir, ...MAIN_JS.split('/'));
+    if (fs.existsSync(mainFile)) {
+      const cleanMain = stripMainBlock(fs.readFileSync(mainFile, 'utf8'));
+      fs.writeFileSync(mainFile, cleanMain.replace(/\s*$/, '\n'));
+      execFileSync(process.execPath, ['--check', mainFile], { stdio: 'pipe' });
+    }
+
     const origFiles = headerFiles(ASAR);
     const unpack = unpackGlob(extractDir, origFiles);
     await asar.createPackageWithOptions(extractDir, outAsar, unpack ? { unpack } : {});
@@ -35,7 +42,7 @@ async function stripOnlyZhBlock() {
     const cmp = compareHeaders(ASAR, outAsar);
     if (cmp.errs.length) throw new Error('剥离后包头校验失败：\n  ' + cmp.errs.slice(0, 20).join('\n  '));
     replaceFile(outAsar, ASAR);
-    if (isPatched(ASAR)) throw new Error('剥离后仍检测到汉化注入块');
+    if (hasAnyZhPatch(ASAR)) throw new Error('剥离后仍检测到汉化注入块');
     log('已剥离汉化注入块（保留其他补丁模块）');
   } finally {
     rmWork(work);
@@ -46,7 +53,7 @@ async function main() {
   log(`===== restore 开始 目标 ${ASAR}`);
   if (args.has('--wait-exit')) await waitExit(EXE);
   const { version } = appInfo();
-  const patched = isPatched(ASAR);
+  const patched = hasAnyZhPatch(ASAR);
   const backups = backupList();
   const mine = backups.find((b) => b.version === version);
   log(`当前版本 ${version}，${patched ? '已' : '未'}打汉化补丁；备份：${backups.map((b) => b.version).join(', ') || '无'}`);
@@ -60,7 +67,11 @@ async function main() {
     asar.uncacheAll?.();
     const preload = asar.extractFile(ASAR, PRELOAD).toString('utf8');
     const stripped = stripBlock(preload);
-    const otherPatchesRemain = ANY_PATCH_RE.test(stripped);
+    let mainStripped = '';
+    try {
+      mainStripped = stripMainBlock(asar.extractFile(ASAR, MAIN_JS).toString('utf8'));
+    } catch { /* 容忍无 main.js 的极端情况 */ }
+    const otherPatchesRemain = ANY_PATCH_RE.test(stripped) || ANY_PATCH_RE.test(mainStripped);
 
     if (otherPatchesRemain) {
       if (runningCount(EXE)) throw new Error('Antigravity 正在运行，请先退出，或加 --wait-exit');
@@ -74,7 +85,7 @@ async function main() {
       if (runningCount(EXE)) throw new Error('Antigravity 正在运行，请先退出，或加 --wait-exit');
       if (hasAnyPatch(mine.file)) throw new Error('备份文件本身含注入块，拒绝还原');
       replaceFile(mine.file, ASAR);
-      if (isPatched(ASAR)) throw new Error('还原后仍检测到注入块');
+      if (hasAnyZhPatch(ASAR)) throw new Error('还原后仍检测到注入块');
       log(`已用 ${mine.file} 还原`);
     }
   }

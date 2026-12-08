@@ -231,6 +231,7 @@ test('launch-detached：命令行组装与 --dry-only 预检端到端通过', as
   fs.mkdirSync(path.join(srcDir, 'dist'), { recursive: true });
   fs.writeFileSync(path.join(srcDir, 'package.json'), '{"name":"antigravity","productName":"Antigravity","version":"2.32.1"}');
   fs.writeFileSync(path.join(srcDir, 'dist', 'preload.js'), '"use strict";\n');
+  fs.writeFileSync(path.join(srcDir, 'dist', 'main.js'), '"use strict";\n');
   const fakeAsar = path.join(fakeRoot, 'resources', 'app.asar');
   fs.mkdirSync(path.dirname(fakeAsar), { recursive: true });
   await asar.createPackage(srcDir, fakeAsar);

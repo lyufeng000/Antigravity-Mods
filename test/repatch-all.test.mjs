@@ -9,8 +9,10 @@ import { TEMP_ROOT } from '../agy-zh-cn/patcher/lib/app.mjs';
 import {
   ALL_PATCH_IDS,
   PATCH_REGISTRY,
+  WAIT_EXIT_TIMEOUT_MS,
   checkRemoteUpdate,
   extractListArg,
+  formatWaitWindow,
   normalizePatchId,
   performRemoteUpdate,
   resolveSelectedPatches,
@@ -29,6 +31,12 @@ test('PATCH_REGISTRY 注册完整 9 项补丁且 ID 唯一', () => {
   assert.equal(new Set(ALL_PATCH_IDS).size, 9);
   assert.ok(ALL_PATCH_IDS.includes('compact-retitle'));
   assert.equal(PATCH_REGISTRY.find((p) => p.id === 'compact-retitle')?.needsRestart, false);
+});
+
+test('WAIT_EXIT_TIMEOUT_MS 统一设定为 12 小时并正确格式化等待窗口', () => {
+  assert.equal(WAIT_EXIT_TIMEOUT_MS, 12 * 60 * 60 * 1000);
+  assert.equal(formatWaitWindow(WAIT_EXIT_TIMEOUT_MS), '12 小时');
+  assert.equal(formatWaitWindow(30 * 60 * 1000), '30 分钟');
 });
 
 test('normalizePatchId 支持短 ID 与 agy- 前缀，非法 ID 明确报错', () => {

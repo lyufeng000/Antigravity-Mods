@@ -310,6 +310,91 @@
     return null;
   }
 
+  function resolveWindowsTerminalExe(options) {
+    var opts = options || {};
+    var existsSyncFn = opts.existsSync || fs.existsSync;
+    var envMap = opts.env || (typeof process !== 'undefined' && process.env) || {};
+    var localAppData = envMap.LOCALAPPDATA || '';
+    var candidates = [];
+
+    if (localAppData) {
+      candidates.push(path.win32.join(localAppData, 'Microsoft\\WindowsApps\\wt.exe'));
+      candidates.push(path.win32.join(localAppData, 'Microsoft\\WindowsApps\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\wt.exe'));
+    }
+
+    var pathEnv = envMap.PATH || envMap.Path || '';
+    if (pathEnv) {
+      var dirs = String(pathEnv).split(';');
+      for (var i = 0; i < dirs.length; i++) {
+        var dir = dirs[i].trim().replace(/^"+|"+$/g, '');
+        if (dir) {
+          candidates.push(path.win32.join(dir, 'wt.exe'));
+        }
+      }
+    }
+
+    var seen = {};
+    for (var j = 0; j < candidates.length; j++) {
+      var cand = candidates[j];
+      if (!cand) continue;
+      var key = cand.toLowerCase();
+      if (seen[key]) continue;
+      seen[key] = true;
+      if (existsSyncFn(cand)) {
+        return cand;
+      }
+    }
+    return null;
+  }
+
+  function isWindowsConsoleExe(filePath, fsMod) {
+    if (typeof filePath !== 'string' || !/\.exe$/i.test(filePath)) return false;
+    var f = fsMod || fs;
+    if (!f || typeof f.openSync !== 'function' || typeof f.readSync !== 'function' || typeof f.closeSync !== 'function') {
+      return false;
+    }
+    var fd = null;
+    try {
+      fd = f.openSync(filePath, 'r');
+      var dosHeader = BufferCtor.alloc(64);
+      var dosRead = f.readSync(fd, dosHeader, 0, 64, 0);
+      if (dosRead < 64 || dosHeader[0] !== 0x4d || dosHeader[1] !== 0x5a) {
+        return false;
+      }
+      var peOffset = dosHeader.readUInt32LE(0x3c);
+      if (peOffset < 0x40 || peOffset > 16 * 1024 * 1024) {
+        return false;
+      }
+      var peHeader = BufferCtor.alloc(96);
+      var peRead = f.readSync(fd, peHeader, 0, 96, peOffset);
+      if (peRead < 94) {
+        return false;
+      }
+      if (peHeader[0] !== 0x50 || peHeader[1] !== 0x45 || peHeader[2] !== 0x00 || peHeader[3] !== 0x00) {
+        return false;
+      }
+      var magic = peHeader.readUInt16LE(24);
+      if (magic !== 0x010b && magic !== 0x020b) {
+        return false;
+      }
+      // PE32 与 PE32+ 的 OptionalHeader.Subsystem 均位于 OptionalHeader + 68（即 peOffset + 92）
+      var subsystem = peHeader.readUInt16LE(92);
+      return subsystem === 3;
+    } catch (_) {
+      return false;
+    } finally {
+      if (fd !== null) {
+        try { f.closeSync(fd); } catch (_) {}
+      }
+    }
+  }
+
+  function normalizeWtDirArg(dirPath) {
+    if (typeof dirPath !== 'string' || !dirPath) return '';
+    if (/^[A-Za-z]:\\$/.test(dirPath)) return dirPath;
+    return dirPath.replace(/\\+$/, '');
+  }
+
   function spawnDetached(spawnFn, command, args, options) {
     var child = spawnFn(command, args, options);
     if (child && typeof child.on === 'function') {
@@ -464,6 +549,36 @@
       }
 
       if (action === ACTIONS.OPEN_WITH_DEFAULT_APP) {
+        if (effectivePlatform === 'win32' && fsMod.existsSync(resolvedPath)) {
+          var isBatchFile = /\.(?:cmd|bat)$/i.test(resolvedPath);
+          var isConsoleExe = !isBatchFile && isWindowsConsoleExe(resolvedPath, fsMod);
+          if (isBatchFile || isConsoleExe) {
+            var wtExe = resolveWindowsTerminalExe({
+              existsSync: function (p) { return fsMod.existsSync(p); },
+              env: envMap,
+            });
+            if (wtExe) {
+              var targetDir = normalizeWtDirArg(pathMod.dirname(resolvedPath));
+              var wtArgs = targetDir ? ['-d', targetDir, '--'] : ['--'];
+              if (isBatchFile) {
+                wtArgs.push('cmd.exe', '/c', resolvedPath);
+              } else {
+                wtArgs.push(resolvedPath);
+              }
+              var spawnOpts = {
+                detached: true,
+                stdio: 'ignore',
+                windowsHide: false,
+              };
+              if (targetDir) {
+                spawnOpts.cwd = targetDir;
+              }
+              spawnDetached(cpMod.spawn, wtExe, wtArgs, spawnOpts);
+              return { ok: true, path: resolvedPath, terminal: wtExe };
+            }
+          }
+        }
+
         if (!shell) return { ok: false, error: 'shell_unavailable' };
         var appErr = await shell.openPath(resolvedPath);
         if (typeof appErr === 'string' && appErr.length > 0) {
@@ -542,6 +657,8 @@
     parseExeFromCommand: parseExeFromCommand,
     getCommonWindowsBrowserCandidates: getCommonWindowsBrowserCandidates,
     resolveWindowsDefaultBrowserExe: resolveWindowsDefaultBrowserExe,
+    resolveWindowsTerminalExe: resolveWindowsTerminalExe,
+    isWindowsConsoleExe: isWindowsConsoleExe,
     createExecHandler: createExecHandler,
   };
 

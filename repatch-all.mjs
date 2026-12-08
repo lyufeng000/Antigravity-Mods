@@ -13,12 +13,15 @@ import { ASAR, EXE, LS_EXE, TEMP_ROOT, appInfo } from './agy-zh-cn/patcher/lib/a
 import { loadDep } from './agy-zh-cn/patcher/lib/deps.mjs';
 import { lintDict } from './agy-zh-cn/patcher/lib/lint.mjs';
 import {
-  PRELOAD, ANY_PATCH_RE, MARK_BEGIN as ZH_BEGIN, MARK_END as ZH_END,
-  defaultDictPath, defaultGlossaryPath, defaultTranslatorPath,
-  headerFiles, runningCount, waitExit, relaunch, replaceFile, sha256File, isEntry, parseArgs,
+  PRELOAD, ANY_PATCH_RE,
+  MARK_BEGIN as ZH_BEGIN, MARK_END as ZH_END,
+  MAIN_MARK_BEGIN as ZH_MAIN_BEGIN, MAIN_MARK_END as ZH_MAIN_END,
+  defaultDictPath, defaultGlossaryPath, defaultTranslatorPath, defaultSidecarMainPath,
+  headerFiles, runningCount, relaunch, replaceFile, sha256File, isEntry, parseArgs,
 } from './agy-zh-cn/patcher/lib/common.mjs';
 import {
-  stripBlock as stripZhBlock, loadDict, buildBlock as buildZhBlock,
+  stripBlock as stripZhBlock, stripMainBlock as stripMainZhBlock,
+  loadDict, buildBlock as buildZhBlock, buildMainBlock as buildMainZhBlock,
   unpackGlob, syncExecutable,
 } from './agy-zh-cn/patcher/patch.mjs';
 import {
@@ -59,7 +62,7 @@ import {
   stripPeriodicModelBlock, stripMainPeriodicModelBlock, buildPeriodicModelBlock, buildMainPeriodicModelBlock,
 } from './agy-periodic-model/patcher/patch.mjs';
 import { validatePrompts } from './agy-zh-title/patcher/lib/prompt.mjs';
-import { runningLsCount, waitLsExit } from './agy-zh-title/patcher/lib/common.mjs';
+import { runningLsCount } from './agy-zh-title/patcher/lib/common.mjs';
 import {
   inspectLsTitleState, applyLsTitlePatch, restoreLsTitlePatch,
 } from './agy-zh-title/patcher/patch.mjs';
@@ -92,6 +95,40 @@ const LS_TITLE_META_FILE = path.join(BACKUP_DIR, 'language_server.title-meta.jso
 const LS_STEPS_META_FILE = path.join(BACKUP_DIR, 'language_server.steps-meta.json');
 const WORK_ROOT = process.env.AGY_REPATCH_TEMP || path.join(TEMP_ROOT, 'agy-repatch');
 const LOG_FILE = path.join(WORK_ROOT, 'repatch.log');
+export const WAIT_EXIT_TIMEOUT_MS = 12 * 60 * 60 * 1000;
+
+export function formatWaitWindow(ms = WAIT_EXIT_TIMEOUT_MS) {
+  if (ms >= 3600000 && ms % 3600000 === 0) {
+    return `${ms / 3600000} 小时`;
+  }
+  return `${Math.max(1, Math.round(ms / 60000))} 分钟`;
+}
+
+async function waitAllClosed(timeoutMs = WAIT_EXIT_TIMEOUT_MS) {
+  const t0 = Date.now();
+  let appN = runningCount(EXE);
+  let lsN = runningLsCount(LS_EXE);
+  if (appN || lsN) {
+    log(`等待 Antigravity（${appN} 个进程）与 language_server.exe（${lsN} 个进程）彻底关闭，等待窗口最长 ${formatWaitWindow(timeoutMs)}…`);
+  }
+  while (true) {
+    while (appN || lsN) {
+      if (Date.now() - t0 > timeoutMs) {
+        throw new Error(`等待 Antigravity 彻底关闭超时（已超过 ${formatWaitWindow(timeoutMs)}）`);
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+      appN = runningCount(EXE);
+      lsN = runningLsCount(LS_EXE);
+    }
+    if (Date.now() - t0 > 100) {
+      await new Promise((r) => setTimeout(r, 1500));
+      appN = runningCount(EXE);
+      lsN = runningLsCount(LS_EXE);
+      if (appN || lsN) continue;
+    }
+    break;
+  }
+}
 
 export const PATCH_REGISTRY = [
   { id: 'zh-cn', name: '汉化补丁', moduleDir: 'agy-zh-cn', target: 'asar', needsRestart: true },
@@ -216,7 +253,7 @@ export function inspectState() {
   const raw = buf.toString('latin1');
   const m = raw.match(/"productName":\s*"Antigravity",\s*"version":\s*"([^"]+)"/);
   const version = m ? m[1] : 'unknown';
-  const zhPatched = raw.includes(ZH_BEGIN);
+  const zhPatched = raw.includes(ZH_BEGIN) && raw.includes(ZH_MAIN_BEGIN);
   const quotaPatched = raw.includes(QUOTA_BEGIN) && raw.includes(QUOTA_MAIN_BEGIN);
   const fileMenuPatched = raw.includes(FILE_MENU_BEGIN) && raw.includes(FILE_MENU_MAIN_BEGIN);
   const tokenMeterPatched = raw.includes(TOKEN_METER_BEGIN) && raw.includes(TOKEN_METER_MAIN_BEGIN);
@@ -468,9 +505,10 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
       fs.writeFileSync(preloadFile, merged);
       execFileSync(process.execPath, ['--check', preloadFile], { stdio: 'pipe' });
 
-      const cleanMain = stripMainWinNotifyBlock(stripMainPeriodicModelBlock(stripMainTokenMeterBlock(stripMainFileMenuBlock(stripMainQuotaBlock(fs.readFileSync(mainFile, 'utf8'))))));
+      const cleanMain = stripMainZhBlock(stripMainWinNotifyBlock(stripMainPeriodicModelBlock(stripMainTokenMeterBlock(stripMainFileMenuBlock(stripMainQuotaBlock(fs.readFileSync(mainFile, 'utf8')))))));
       if (
-        cleanMain.includes(QUOTA_MAIN_BEGIN) || cleanMain.includes(QUOTA_MAIN_END)
+        cleanMain.includes(ZH_MAIN_BEGIN) || cleanMain.includes(ZH_MAIN_END)
+        || cleanMain.includes(QUOTA_MAIN_BEGIN) || cleanMain.includes(QUOTA_MAIN_END)
         || cleanMain.includes(FILE_MENU_MAIN_BEGIN) || cleanMain.includes(FILE_MENU_MAIN_END)
         || cleanMain.includes(TOKEN_METER_MAIN_BEGIN) || cleanMain.includes(TOKEN_METER_MAIN_END)
         || cleanMain.includes(PERIODIC_MODEL_MAIN_BEGIN) || cleanMain.includes(PERIODIC_MODEL_MAIN_END)
@@ -481,6 +519,7 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
       }
 
       let mergedMain = cleanMain.replace(/\s*$/, '\n');
+      if (sel.has('zh-cn')) mergedMain += buildMainZhBlock(defaultSidecarMainPath(ZH_DIR));
       if (sel.has('weekly-quota')) mergedMain += buildMainQuotaBlock(QUOTA_MAIN_IPC_SCRIPT, ACCOUNTS_CONFIG_FILE);
       if (sel.has('file-menu')) mergedMain += buildMainFileMenuBlock(FILE_MENU_MAIN_IPC_SCRIPT);
       if (sel.has('token-meter')) mergedMain += buildMainTokenMeterBlock(TOKEN_METER_MAIN_IPC_SCRIPT);
@@ -509,6 +548,7 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
         { id: 'periodic-model', marker: PERIODIC_MODEL_BEGIN, label: '周期表模型选择器 preload' },
       ];
       const mainChecks = [
+        { id: 'zh-cn', marker: ZH_MAIN_BEGIN, label: '汉化 sidecar main' },
         { id: 'weekly-quota', marker: QUOTA_MAIN_BEGIN, label: '周额度 main' },
         { id: 'file-menu', marker: FILE_MENU_MAIN_BEGIN, label: '文件右键菜单 main' },
         { id: 'token-meter', marker: TOKEN_METER_MAIN_BEGIN, label: '实时 Tokens main' },
@@ -667,15 +707,18 @@ export function runPreflight({ selected = ALL_PATCH_IDS, skipLint = false } = {}
     checks.push(() => {
       const dictPath = defaultDictPath(ZH_DIR);
       const glossaryPath = defaultGlossaryPath(ZH_DIR);
+      const sidecarMainPath = defaultSidecarMainPath(ZH_DIR);
       if (!fs.existsSync(dictPath)) throw new Error(`找不到汉化词典：${dictPath}`);
+      if (!fs.existsSync(sidecarMainPath)) throw new Error(`找不到汉化 Sidecar 主进程脚本：${sidecarMainPath}`);
+      execFileSync(process.execPath, ['--check', sidecarMainPath], { stdio: 'pipe' });
       if (!skipLint) {
         const dict = JSON.parse(fs.readFileSync(dictPath, 'utf8'));
         const gloss = fs.existsSync(glossaryPath) ? fs.readFileSync(glossaryPath, 'utf8') : null;
         const lr = lintDict(dict, gloss);
         if (lr.errors > 0) throw new Error(`词典校验发现 ${lr.errors} 个错误，已中止`);
-        return `汉化词典 Lint：通过（${lr.entries} 条，错误 0）`;
+        return `汉化词典与 Sidecar 脚本 Lint：通过（${lr.entries} 条，错误 0）`;
       }
-      return '汉化词典文件校验：通过（已跳过 Lint）';
+      return '汉化词典与 Sidecar 脚本校验：通过（已跳过 Lint）';
     });
   }
 
@@ -1087,8 +1130,7 @@ async function main() {
   // 后台脱离 Worker 执行分支
   if (args.has('--worker')) {
     log(`===== repatch-all worker (${action}) 启动 =====`);
-    await waitExit(EXE, 24 * 60 * 60 * 1000);
-    await waitLsExit(LS_EXE, 24 * 60 * 60 * 1000);
+    await waitAllClosed(WAIT_EXIT_TIMEOUT_MS);
     if (action === 'patch') {
       await applyCombinedPatch({ selected: parsedSelection, dryRun: false });
     } else if (!hasFilter) {
@@ -1209,8 +1251,8 @@ async function main() {
     pid = child.pid;
   }
 
-  console.log(`\n已在后台准备就绪（PID=${pid}），当前检测到 ${activeAppProcs} 个 Antigravity 进程、${activeLsProcs} 个 language_server 进程。`);
-  console.log(`请关闭所有 Antigravity 窗口，后台会在约 3～5 秒内自动完成${action === 'patch' ? '补丁同步' : '还原'}并重新打开应用。`);
+  console.log(`\n已在后台准备就绪（PID=${pid}，等待窗口最长 ${formatWaitWindow(WAIT_EXIT_TIMEOUT_MS)}），当前检测到 ${activeAppProcs} 个 Antigravity 进程、${activeLsProcs} 个 language_server 进程。`);
+  console.log(`请关闭所有 Antigravity 窗口，待全部进程彻底关闭后约 3～5 秒内将自动完成${action === 'patch' ? '补丁同步' : '还原'}并重新打开应用。`);
   console.log(`日志文件：${LOG_FILE}`);
 }
 

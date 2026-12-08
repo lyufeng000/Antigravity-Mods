@@ -1,7 +1,7 @@
 // 把翻译脚本和词典内联注入 resources/app.asar 的 dist/preload.js。
 // 用法：node patch.mjs [--plugin-dir <目录>] [--dry-run] [--wait-exit] [--relaunch] [--dict <词典路径>]
 //   --dry-run   只在 <临时目录>/agy-zh/dry 里完成解包、注入、重新打包、再解包校验，不碰安装目录
-//   --wait-exit 先轮询等待 Antigravity.exe 退出（最长 10 分钟）
+//   --wait-exit 先轮询等待 Antigravity.exe 退出（最长 12 小时）
 //   --relaunch  完成后以 detached 方式重新启动 Antigravity.exe
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,8 +9,8 @@ import { execFileSync } from 'node:child_process';
 import { ASAR, EXE, appInfo } from './lib/app.mjs';
 import { loadDep } from './lib/deps.mjs';
 import {
-  BACKUP_DIR, WORK_ROOT, MARK_BEGIN, MARK_END, PRELOAD,
-  defaultDictPath, defaultTranslatorPath,
+  BACKUP_DIR, WORK_ROOT, MARK_BEGIN, MARK_END, MAIN_MARK_BEGIN, MAIN_MARK_END, PRELOAD, MAIN_JS,
+  defaultDictPath, defaultTranslatorPath, defaultSidecarMainPath,
   log, rmWork, isPatched, hasAnyPatch, headerFiles, unpackedDirs, runningCount, waitExit, relaunch, backupList,
   replaceFile, sha256File, isEntry, parseArgs,
 } from './lib/common.mjs';
@@ -21,11 +21,17 @@ const args = parseArgs();
 const DRY = args.has('--dry-run');
 const DICT_FILE = path.resolve(args.opt('--dict', defaultDictPath()));
 const TRANSLATOR = defaultTranslatorPath();
+const SIDECAR_MAIN = defaultSidecarMainPath();
 const PLACEHOLDER = '/*__AGY_ZH_DICT__*/{}';
 
 // 去掉已有注入块（可能有多个，全部剥掉），保证重复执行结果一致
 export const stripBlock = (code) => {
   const re = new RegExp(`\\r?\\n?${MARK_BEGIN.replace(/[/*]/g, '\\$&')}[\\s\\S]*?${MARK_END.replace(/[/*]/g, '\\$&')}\\r?\\n?`, 'g');
+  return code.replace(re, '');
+};
+
+export const stripMainBlock = (code) => {
+  const re = new RegExp(`\\r?\\n?${MAIN_MARK_BEGIN.replace(/[/*]/g, '\\$&')}[\\s\\S]*?${MAIN_MARK_END.replace(/[/*]/g, '\\$&')}\\r?\\n?`, 'g');
   return code.replace(re, '');
 };
 
@@ -49,8 +55,15 @@ export function buildBlock(dict, translatorFile = TRANSLATOR) {
   return `\n${MARK_BEGIN}\ntry {\n${body}\n} catch (e) { try { console.error('[agy-zh]', e); } catch (_) {} }\n${MARK_END}\n`;
 }
 
+export function buildMainBlock(sidecarMainFile = SIDECAR_MAIN) {
+  const body = fs.readFileSync(sidecarMainFile, 'utf8')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  return `\n${MAIN_MARK_BEGIN}\ntry {\n${body}\n} catch (e) { try { console.error('[agy-zh-sidecar]', e); } catch (_) {} }\n${MAIN_MARK_END}\n`;
+}
+
 const nodeCheck = (file) => execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
-const countMarks = (s) => s.split(MARK_BEGIN).length - 1;
+const countMarks = (s, mark = MARK_BEGIN) => s.split(mark).length - 1;
 
 // 由原包头信息推导 unpack 规则：整棵子树都 unpacked 的目录用 <dir>/**，其余逐个列出
 export function unpackGlob(srcDir, files) {
@@ -127,22 +140,23 @@ export function compareHeaders(origAsar, newAsar) {
     if (!!x.executable !== !!y.executable) errs.push(`executable 标记不一致：${p}`);
     if (!!x.link !== !!y.link) errs.push(`link 标记不一致：${p}`);
     if (x.unpacked) unpacked++;
-    if (p !== PRELOAD && x.integrity && y.integrity && x.integrity.hash !== y.integrity.hash) errs.push(`内容哈希不一致：${p}`);
-    if (p !== PRELOAD && x.size !== y.size) errs.push(`大小不一致：${p}`);
+    if (p !== PRELOAD && p !== MAIN_JS && x.integrity && y.integrity && x.integrity.hash !== y.integrity.hash) errs.push(`内容哈希不一致：${p}`);
+    if (p !== PRELOAD && p !== MAIN_JS && x.size !== y.size) errs.push(`大小不一致：${p}`);
   }
   const da = unpackedDirs(origAsar).join('|'), db = unpackedDirs(newAsar).join('|');
   if (da !== db) errs.push('目录 unpacked 标记不一致');
   return { errs, files: a.size, unpacked };
 }
 
-// 递归比较两个目录（跳过 preload）
+// 递归比较两个目录（跳过 preload 与 main）
 export function compareDirs(a, b) {
   const errs = [];
   const walk = (rel) => {
     for (const e of fs.readdirSync(path.join(a, rel), { withFileTypes: true })) {
       const r = path.join(rel, e.name);
       if (e.isDirectory()) { walk(r); continue; }
-      if (r.split(path.sep).join('/') === PRELOAD) continue;
+      const norm = r.split(path.sep).join('/');
+      if (norm === PRELOAD || norm === MAIN_JS) continue;
       const fb = path.join(b, r);
       if (!fs.existsSync(fb)) errs.push(`再解包缺少 ${r}`);
       else if (sha256File(path.join(a, r)) !== sha256File(fb)) errs.push(`再解包内容不同 ${r}`);
@@ -190,7 +204,9 @@ async function main() {
     // 1. 解包（extractAll 会从 app.asar.unpacked 读取 unpacked 文件）
     asar.extractAll(ASAR, extractDir);
     const preloadFile = path.join(extractDir, ...PRELOAD.split('/'));
+    const mainFile = path.join(extractDir, ...MAIN_JS.split('/'));
     if (!fs.existsSync(preloadFile)) throw new Error(`包内没有 ${PRELOAD}`);
+    if (!fs.existsSync(mainFile)) throw new Error(`包内没有 ${MAIN_JS}`);
 
     // 2. 注入
     const dict = loadDict();
@@ -198,7 +214,12 @@ async function main() {
     if (clean.includes(MARK_BEGIN) || clean.includes(MARK_END)) throw new Error('preload.js 中的旧注入块不完整，无法安全剥离');
     fs.writeFileSync(preloadFile, clean.replace(/\s*$/, '\n') + buildBlock(dict));
     nodeCheck(preloadFile);
-    log(`注入完成：exact ${Object.keys(dict.exact).length} 条，patterns ${Object.keys(dict.patterns).length} 条，preload ${fs.statSync(preloadFile).size} 字节`);
+
+    const cleanMain = stripMainBlock(fs.readFileSync(mainFile, 'utf8'));
+    if (cleanMain.includes(MAIN_MARK_BEGIN) || cleanMain.includes(MAIN_MARK_END)) throw new Error('main.js 中的旧注入块不完整，无法安全剥离');
+    fs.writeFileSync(mainFile, cleanMain.replace(/\s*$/, '\n') + buildMainBlock());
+    nodeCheck(mainFile);
+    log(`注入完成：exact ${Object.keys(dict.exact).length} 条，patterns ${Object.keys(dict.patterns).length} 条，preload ${fs.statSync(preloadFile).size} 字节，main ${fs.statSync(mainFile).size} 字节`);
 
     // 3. 按原 unpack 规则重新打包
     const origFiles = headerFiles(ASAR);
@@ -211,9 +232,12 @@ async function main() {
     const cmp = compareHeaders(ASAR, outAsar);
     if (cmp.errs.length) throw new Error('包头校验失败：\n  ' + cmp.errs.slice(0, 20).join('\n  '));
     const newPreload = asar.extractFile(outAsar, PRELOAD).toString('utf8');
-    if (countMarks(newPreload) !== 1) throw new Error(`注入块出现 ${countMarks(newPreload)} 次`);
+    const newMain = asar.extractFile(outAsar, MAIN_JS).toString('utf8');
+    if (countMarks(newPreload, MARK_BEGIN) !== 1) throw new Error(`preload 注入块出现 ${countMarks(newPreload, MARK_BEGIN)} 次`);
+    if (countMarks(newMain, MAIN_MARK_BEGIN) !== 1) throw new Error(`main 注入块出现 ${countMarks(newMain, MAIN_MARK_BEGIN)} 次`);
     asar.extractAll(outAsar, verifyDir);
     nodeCheck(path.join(verifyDir, ...PRELOAD.split('/')));
+    nodeCheck(path.join(verifyDir, ...MAIN_JS.split('/')));
     const dirErrs = compareDirs(extractDir, verifyDir);
     if (dirErrs.length) throw new Error('再解包校验失败：\n  ' + dirErrs.slice(0, 20).join('\n  '));
     log(`校验通过：${cmp.files} 个文件，其中 unpacked ${cmp.unpacked} 个，新包 ${fs.statSync(outAsar).size} 字节`);

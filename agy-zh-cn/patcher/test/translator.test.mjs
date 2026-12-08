@@ -6,8 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+import vm from 'node:vm';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = fs.readFileSync(path.join(here, '..', 'translator.js'), 'utf8');
+const SIDECAR_MAIN_SRC = fs.readFileSync(path.join(here, '..', 'sidecar-main.js'), 'utf8');
 
 const DICT = {
   meta: {},
@@ -517,4 +520,256 @@ test('过宽 pattern 保护：{0} of {1}、Turn {0} 及计数/短前缀模板不
   assert.equal(api.tr('for more details, check the docs.'), null);
   // “项目”不是量词“项”，非数字项目名仍正常匹配
   assert.equal(api.tr('Available for MyApp project'), '适用于 MyApp 项目');
+});
+
+test('Swarm 面板保护与翻译：跳过 .msg-body、重入安全、正确翻译典型 Swarm 面板 UI', async () => {
+  const swarmDict = {
+    meta: {},
+    exact: {
+      Board: '留言板',
+      Graph: '关系图',
+      'Hide inactive': '隐藏非活跃',
+      'From anyone': '来自所有人',
+      'Who @mentions whom': '成员之间的 @提及关系',
+      'Search posts': '搜索帖子',
+    },
+    patterns: {
+      'Waiting on @{0}': '正在等待 @{0}',
+    },
+  };
+  const html = [
+    '<nav class="tabs"><button id="b1">Board</button><button id="b2">Graph</button></nav>',
+    '<label><span>Hide inactive</span></label>',
+    '<select><option id="opt">From anyone</option></select>',
+    '<input id="inp" placeholder="Search posts" />',
+    '<svg id="g" aria-label="Who @mentions whom"></svg>',
+    '<div id="status">Waiting on @coordinator</div>',
+    '<div class="msg-body md"><p>Board</p><span>Waiting on @coordinator</span></div>',
+  ].join('');
+  const { dom, doc, api } = await setup(html, swarmDict);
+  assert.equal(doc.getElementById('b1').textContent, '留言板');
+  assert.equal(doc.getElementById('b2').textContent, '关系图');
+  assert.equal(doc.querySelector('label span').textContent, '隐藏非活跃');
+  assert.equal(doc.getElementById('opt').textContent, '来自所有人');
+  assert.equal(doc.getElementById('inp').getAttribute('placeholder'), '搜索帖子');
+  assert.equal(doc.getElementById('g').getAttribute('aria-label'), '成员之间的 @提及关系');
+  assert.equal(doc.getElementById('status').textContent, '正在等待 @coordinator');
+  // 留言板正文 .msg-body 必须保持原样不翻译
+  assert.equal(doc.querySelector('.msg-body p').textContent, 'Board');
+  assert.equal(doc.querySelector('.msg-body span').textContent, 'Waiting on @coordinator');
+
+  // 重入保护：同窗二次执行脚本不会覆盖 __AGY_ZH__ 或报错
+  const code = SRC.replace('/*__AGY_ZH_DICT__*/{}', () => JSON.stringify(swarmDict));
+  dom.window.eval(code);
+  assert.equal(dom.window.__AGY_ZH__, api);
+});
+
+test('sidecar-main.js：仅向非主帧 plugin:// 子帧注入 preload 中的汉化块', async () => {
+  const ctx = { console, Promise, WeakSet, Object, Array };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(SIDECAR_MAIN_SRC, ctx);
+  const api = ctx.__AGY_ZH_SIDECAR__;
+  assert.ok(api && typeof api.installSidecarTranslator === 'function');
+
+  const preloadCode = '"use strict";\n/*AGY-ZH-BEGIN*/\nconsole.log("zh");\n/*AGY-ZH-END*/\n';
+  assert.equal(api.extractZhBlock(preloadCode, '/*AGY-ZH-BEGIN*/', '/*AGY-ZH-END*/'), '/*AGY-ZH-BEGIN*/\nconsole.log("zh");\n/*AGY-ZH-END*/');
+
+  const appHandlers = {};
+  const wcHandlers = {};
+  const executed = [];
+  const frames = new Map([
+    ['1:10', { url: 'plugin://swarm-board/', isDestroyed: () => false, executeJavaScript: (code) => { executed.push({ id: '1:10', code }); return Promise.resolve(); } }],
+    ['1:11', { url: 'https://example.com/', isDestroyed: () => false, executeJavaScript: (code) => { executed.push({ id: '1:11', code }); return Promise.resolve(); } }],
+    ['1:12', { url: 'plugin://destroyed/', isDestroyed: () => true, executeJavaScript: (code) => { executed.push({ id: '1:12', code }); return Promise.resolve(); } }],
+  ]);
+
+  const fakeWc = {
+    isDestroyed: () => false,
+    on: (ev, fn) => { wcHandlers[ev] = fn; },
+  };
+  const ok = api.installSidecarTranslator({
+    app: { on: (ev, fn) => { appHandlers[ev] = fn; } },
+    webContents: { getAllWebContents: () => [fakeWc] },
+    webFrameMain: { fromId: (p, r) => frames.get(`${p}:${r}`) || null },
+    readPreload: () => preloadCode,
+  });
+  assert.equal(ok, true);
+  assert.ok(typeof appHandlers['web-contents-created'] === 'function');
+  assert.ok(typeof wcHandlers['did-frame-finish-load'] === 'function');
+
+  // 1. 主帧忽略
+  wcHandlers['did-frame-finish-load']({}, true, 1, 10);
+  // 2. 非 plugin:// 子帧忽略
+  wcHandlers['did-frame-finish-load']({}, false, 1, 11);
+  // 3. 已销毁子帧忽略
+  wcHandlers['did-frame-finish-load']({}, false, 1, 12);
+  // 4. 合法 plugin:// 子帧注入
+  wcHandlers['did-frame-finish-load']({}, false, 1, 10);
+
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].id, '1:10');
+  assert.ok(executed[0].code.startsWith('/*AGY-ZH-BEGIN*/'));
+  assert.ok(executed[0].code.endsWith('/*AGY-ZH-END*/'));
+});
+
+test('sidecar-main.js 原生壳运行时汉化：data:text/html 独立窗、Menu、Tray、dialog 与助记符', async () => {
+  const ctx = { console, Promise, WeakSet, Object, Array, Map, RegExp, JSON };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(SIDECAR_MAIN_SRC, ctx);
+  const api = ctx.__AGY_ZH_SIDECAR__;
+
+  // 1. 从真实 buildBlock 格式的 preload 中解析词典（含转义斜杠 \/）
+  const shellDict = {
+    meta: {},
+    exact: {
+      File: '文件',
+      'New Window': '新建窗口',
+      'Connect to WSL': '连接到 WSL',
+      'No agents running': '暂无运行中的 Agent',
+      'Deny & Stop': '拒绝并停止',
+      Quit: '退出',
+      'Confirm Quit': '确认退出',
+      'Are you sure you want to quit?': '确定要退出吗？',
+      'There may be agents or background tasks running.': '可能有 Agent 或后台任务正在运行。',
+      Cancel: '取消',
+      'Binary not found': '未找到可执行文件',
+      'Check for Updates': '检查更新',
+      'Open workspace': '打开工作区',
+    },
+    patterns: {
+      '{0} agents running': '正在运行 {0} 个 Agent',
+      'Sign-in page: {0}': '登录页面：{0}',
+    },
+  };
+  const escapedJson = JSON.stringify(shellDict).replace(/\//g, '\\/');
+  const fakePreload = `"use strict";\n/*AGY-ZH-BEGIN*/\n(function(){ var DICT = ${escapedJson};\n})();\n/*AGY-ZH-END*/\n`;
+  const block = api.extractZhBlock(fakePreload, '/*AGY-ZH-BEGIN*/', '/*AGY-ZH-END*/');
+  const parsedDict = api.extractDictFromBlock(block);
+  assert.equal(parsedDict.exact.File, '文件');
+  assert.equal(parsedDict.patterns['Sign-in page: {0}'], '登录页面：{0}');
+
+  // 2. 模拟 Electron Menu / Tray / dialog 与 data:text/html 独立窗
+  const builtTemplates = [];
+  let appliedAppMenu = null;
+  let trayMenu = null;
+  let trayTip = '';
+  let trayTitle = '';
+  const dialogCalls = [];
+  const executed = [];
+
+  const Menu = {
+    buildFromTemplate(tpl) {
+      builtTemplates.push(tpl);
+      return { items: tpl.map((x, idx) => ({ ...x, commandId: idx + 1, submenu: Array.isArray(x.submenu) ? Menu.buildFromTemplate(x.submenu) : x.submenu })) };
+    },
+    setApplicationMenu(menu) {
+      appliedAppMenu = menu;
+    },
+  };
+  function FakeTray() {}
+  FakeTray.prototype.setContextMenu = function (m) { trayMenu = m; };
+  FakeTray.prototype.setToolTip = function (s) { trayTip = s; };
+  FakeTray.prototype.setTitle = function (s) { trayTitle = s; };
+  const dialog = {
+    showMessageBox(...args) { dialogCalls.push({ fn: 'showMessageBox', args }); return Promise.resolve({ response: 0 }); },
+    showOpenDialog(...args) { dialogCalls.push({ fn: 'showOpenDialog', args }); return Promise.resolve({ canceled: true }); },
+    showErrorBox(t, c) { dialogCalls.push({ fn: 'showErrorBox', args: [t, c] }); },
+  };
+
+  const wcHandlers = {};
+  const frames = new Map([
+    ['2:1', { url: 'data:text/html;charset=utf-8,<h1>Welcome</h1>', isDestroyed: () => false, executeJavaScript: (code) => { executed.push({ id: '2:1', code }); return Promise.resolve(); } }],
+    ['2:2', { url: 'data:text/html;charset=utf-8,<h1>Guest</h1>', isDestroyed: () => false, executeJavaScript: (code) => { executed.push({ id: '2:2', code }); return Promise.resolve(); } }],
+  ]);
+  const windowWc = { isDestroyed: () => false, getType: () => 'window', on: (ev, fn) => { wcHandlers.win = fn; } };
+  const webviewWc = { isDestroyed: () => false, getType: () => 'webview', on: (ev, fn) => { wcHandlers.wv = fn; } };
+
+  const ok = api.installSidecarTranslator({
+    app: { on() {} },
+    webContents: { getAllWebContents: () => [windowWc, webviewWc] },
+    webFrameMain: { fromId: (p, r) => frames.get(`${p}:${r}`) || null },
+    Menu,
+    Tray: FakeTray,
+    dialog,
+    readPreload: () => fakePreload,
+  });
+  assert.equal(ok, true);
+
+  // data:text/html 主帧在普通窗口注入，在 webview 中跳过
+  wcHandlers.win({}, true, 2, 1);
+  wcHandlers.wv({}, true, 2, 2);
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].id, '2:1');
+
+  // Menu.setApplicationMenu：翻译展示副本，但保留原始 menu.items[0].label === '&File' 不破坏后续查找，且正确处理助记符和 check-for-updates
+  let updateClickedLabel = null;
+  const origAppMenu = {
+    items: [
+      {
+        label: '&File',
+        role: 'filemenu',
+        submenu: {
+          items: [
+            { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: () => {} },
+            { id: 'check-for-updates', label: 'Check for Updates', click: (mi) => { updateClickedLabel = mi.label; } },
+            { label: 'Connect to WSL', submenu: { items: [{ label: 'Ubuntu', type: 'checkbox', checked: true }] } },
+            { type: 'separator' },
+            { label: 'Quit', role: 'quit' },
+          ],
+        },
+      },
+    ],
+  };
+  Menu.setApplicationMenu(origAppMenu);
+  assert.equal(origAppMenu.items[0].label, '&File'); // 原引用保持不变
+  assert.equal(appliedAppMenu.items[0].label, '文件(&F)');
+  assert.equal(appliedAppMenu.items[0].role, undefined); // 容器不重复透传 role
+  assert.equal(appliedAppMenu.items[0].submenu.items[0].label, '新建窗口');
+  assert.equal(appliedAppMenu.items[0].submenu.items[1].label, '检查更新');
+  appliedAppMenu.items[0].submenu.items[1].click(appliedAppMenu.items[0].submenu.items[1]);
+  assert.equal(updateClickedLabel, 'Check for Updates'); // updater.js 查表兼容
+  assert.equal(appliedAppMenu.items[0].submenu.items[2].label, '连接到 WSL');
+  assert.equal(appliedAppMenu.items[0].submenu.items[2].submenu.items[0].label, 'Ubuntu');
+  assert.equal(appliedAppMenu.items[0].submenu.items[4].label, '退出');
+  assert.equal(appliedAppMenu.items[0].submenu.items[4].role, 'quit');
+
+  // Tray：setContextMenu 支持动态更新、双 && 转义与 withSection 混合 MenuItem
+  const tray = new FakeTray();
+  const baseTrayMenu = Menu.buildFromTemplate([
+    { id: 'running-agents', label: 'No agents running', enabled: false },
+    { label: 'Deny && Stop' },
+    { label: 'Quit' },
+  ]);
+  assert.equal(baseTrayMenu.items[0].label, '暂无运行中的 Agent');
+  assert.equal(baseTrayMenu.items[1].label, '拒绝并停止');
+  // 模拟 updateTrayAgentCount 原地改写英文后再 setContextMenu
+  baseTrayMenu.items[0].label = '3 agents running';
+  tray.setContextMenu(baseTrayMenu);
+  assert.equal(trayMenu.items[0].label, '正在运行 3 个 Agent');
+  tray.setToolTip('No agents running');
+  tray.setTitle('2 agents running');
+  assert.equal(trayTip, '暂无运行中的 Agent');
+  assert.equal(trayTitle, '正在运行 2 个 Agent');
+
+  // dialog：单/双参数签名、多行 detail 翻译、不修改调用方原对象
+  const origDlgOpts = {
+    type: 'question',
+    title: 'Confirm Quit',
+    message: 'Are you sure you want to quit?',
+    detail: 'There may be agents or background tasks running.\n\nSign-in page: https://example.com',
+    buttons: ['Cancel', 'Quit'],
+  };
+  await dialog.showMessageBox({ id: 'win1' }, origDlgOpts);
+  assert.equal(origDlgOpts.title, 'Confirm Quit');
+  const sentDlg = dialogCalls[0].args[1];
+  assert.equal(sentDlg.title, '确认退出');
+  assert.equal(sentDlg.message, '确定要退出吗？');
+  assert.equal(sentDlg.detail, '可能有 Agent 或后台任务正在运行。\n\n登录页面：https://example.com');
+  assert.deepEqual(sentDlg.buttons, ['取消', '退出']);
+
+  await dialog.showOpenDialog({ title: 'Open workspace' });
+  assert.equal(dialogCalls[1].args[0].title, '打开工作区');
+
+  dialog.showErrorBox('Binary not found', 'Are you sure you want to quit?');
+  assert.deepEqual(dialogCalls[2].args, ['未找到可执行文件', '确定要退出吗？']);
 });

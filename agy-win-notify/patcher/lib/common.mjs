@@ -96,10 +96,11 @@ export function runningCount(exe = EXE) {
   }).length;
 }
 
-export async function waitExit(exe = EXE, timeoutMs = 30 * 60 * 1000) {
+export async function waitExit(exe = EXE, timeoutMs = 12 * 60 * 60 * 1000) {
   const t0 = Date.now();
   let n = runningCount(exe);
-  if (n) log(`等待 Antigravity 退出（${n} 个进程），最长 ${Math.round(timeoutMs / 60000)} 分钟…`);
+  const limitText = timeoutMs >= 3600000 && timeoutMs % 3600000 === 0 ? `${timeoutMs / 3600000} 小时` : `${Math.round(timeoutMs / 60000)} 分钟`;
+  if (n) log(`等待 Antigravity 退出（${n} 个进程），最长 ${limitText}…`);
   while (n) {
     if (Date.now() - t0 > timeoutMs) throw new Error('等待 Antigravity 退出超时');
     await new Promise((r) => setTimeout(r, 2000));

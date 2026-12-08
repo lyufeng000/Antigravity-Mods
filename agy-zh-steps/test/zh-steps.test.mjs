@@ -108,10 +108,10 @@ function withTempWorkspace(fn) {
   }
 }
 
-test('validateTargets 校验全部 9 项严格等长 UTF-8、struct_tag 与 json_prop 语法合法且 anchor 匹配', () => {
+test('validateTargets 校验全部 14 项严格等长 UTF-8、struct_tag 与 json_prop 语法合法且 anchor 匹配', () => {
   const summary = validateTargets();
-  assert.equal(summary.count, 9);
-  assert.equal(TARGETS.length, 9);
+  assert.equal(summary.count, 14);
+  assert.equal(TARGETS.length, 14);
   for (const t of TARGETS) {
     const origBytes = Buffer.byteLength(t.orig, 'utf8');
     const patchedBytes = Buffer.byteLength(t.patched, 'utf8');
@@ -133,7 +133,7 @@ test('validateTargets 校验全部 9 项严格等长 UTF-8、struct_tag 与 json
   }
 });
 
-test('applyLsStepsPatch 正常一次性原子替换 9 处、保持总长及间隔/ZIP 区间无损并写入 meta', () => {
+test('applyLsStepsPatch 正常一次性原子替换 14 处、保持总长及间隔/ZIP 区间无损并写入 meta', () => {
   withTempWorkspace((dir) => {
     const lsPath = path.join(dir, 'language_server.exe');
     const metaFile = path.join(dir, 'language_server.steps-meta.json');
@@ -144,20 +144,20 @@ test('applyLsStepsPatch 正常一次性原子替换 9 处、保持总长及间�
     const before = inspectLsStepsState(lsPath, metaFile);
     assert.equal(before.status, 'unpatched');
     assert.equal(before.patchedCount, 0);
-    assert.equal(before.unpatchedCount, 9);
+    assert.equal(before.unpatchedCount, 14);
     assert.equal(before.overlapsWebZip, false);
     assert.equal(before.hasOverlap, false);
 
     const res = applyLsStepsPatch({ lsPath, metaFile, version: '2.34.0' });
     assert.equal(res.changed, true);
     assert.equal(res.status, 'patched');
-    assert.equal(res.patchedCount, 9);
-    assert.equal(res.totalCount, 9);
+    assert.equal(res.patchedCount, 14);
+    assert.equal(res.totalCount, 14);
 
     const patchedBuf = fs.readFileSync(lsPath);
     assert.equal(patchedBuf.length, origBuf.length);
 
-    // 校验 9 处以外的所有字节（含间隙与尾部模拟 ZIP）与原文件逐字节一致
+    // 校验 14 处以外的所有字节（含间隙与尾部模拟 ZIP）与原文件逐字节一致
     let cursor = 0;
     for (let i = 0; i < TARGETS.length; i++) {
       const t = TARGETS[i];
@@ -175,7 +175,7 @@ test('applyLsStepsPatch 正常一次性原子替换 9 处、保持总长及间�
     assert.equal(meta.version, '2.34.0');
     assert.equal(meta.beforeSha256, origSha);
     assert.equal(meta.afterSha256, sha256(patchedBuf));
-    assert.equal(Object.keys(meta.targets).length, 9);
+    assert.equal(Object.keys(meta.targets).length, 14);
     for (const t of TARGETS) {
       assert.equal(meta.targets[t.id].patched, t.patched);
     }
@@ -387,5 +387,29 @@ test('双补丁共存测试：与 agy-zh-title 任意顺序注入及任意顺序
     const resTitleSecond = restoreLsTitlePatch({ lsPath, metaFile: titleMeta, version: '2.34.0' });
     assert.equal(resTitleSecond.changed, true);
     assert.equal(sha256(fs.readFileSync(lsPath)), origSha);
+  });
+});
+
+test('builtinChecksumFile：dryRun 不删除 .checksum，真实 patch 与 restore 均清理 .checksum 触发重解包', () => {
+  withTempWorkspace((dir) => {
+    const lsPath = path.join(dir, 'language_server.exe');
+    const metaFile = path.join(dir, 'language_server.steps-meta.json');
+    const checksumFile = path.join(dir, '.checksum');
+    const { buf: origBuf } = makeSyntheticBinary();
+    fs.writeFileSync(lsPath, origBuf);
+    fs.writeFileSync(checksumFile, 'builtin:deadbeef', 'utf8');
+
+    applyLsStepsPatch({ lsPath, metaFile, version: '2.36.0', dryRun: true, builtinChecksumFile: checksumFile });
+    assert.equal(fs.existsSync(checksumFile), true);
+
+    applyLsStepsPatch({ lsPath, metaFile, version: '2.36.0', builtinChecksumFile: checksumFile });
+    assert.equal(fs.existsSync(checksumFile), false);
+
+    fs.writeFileSync(checksumFile, 'builtin:deadbeef', 'utf8');
+    restoreLsStepsPatch({ lsPath, metaFile, version: '2.36.0', dryRun: true, builtinChecksumFile: checksumFile });
+    assert.equal(fs.existsSync(checksumFile), true);
+
+    restoreLsStepsPatch({ lsPath, metaFile, version: '2.36.0', builtinChecksumFile: checksumFile });
+    assert.equal(fs.existsSync(checksumFile), false);
   });
 });
