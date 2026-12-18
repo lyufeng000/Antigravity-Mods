@@ -11,7 +11,8 @@
     "restore": "node repatch-all.mjs restore",
     "update": "node repatch-all.mjs update",
     "update:check": "node repatch-all.mjs update --check",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "build:exe": "node scripts/build-exe.mjs"
   },
   "dependencies": {
     "@electron/asar": "^3.4.1",

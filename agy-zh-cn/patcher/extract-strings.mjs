@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readWebAsset, appInfo } from './lib/app.mjs';
+import { loadOfficialI18nEntries } from './lib/official-i18n.mjs';
 import { loadDep } from './lib/deps.mjs';
 import { SCRIPT_DIR, PLUGIN_DIR, defaultDictPath, parseArgs } from './lib/common.mjs';
 
@@ -45,12 +46,16 @@ const looksLikeUi = (s) => {
 };
 
 const items = new Map(); // en -> item
-const add = (en, kind, ctx, src) => {
+const add = (en, kind, ctx, src, extra) => {
   if (!looksLikeUi(en.replace(/\{\d+\}/g, 'X'))) return;
   const key = en.trim();
   const it = items.get(key) ?? { en: key, kinds: new Set(), count: 0, ctx: [], src: new Set() };
   it.kinds.add(kind); it.count++; it.src.add(src);
   if (it.ctx.length < 2 && ctx) it.ctx.push(ctx);
+  if (extra) {
+    if (extra.officialZh && !it.officialZh) it.officialZh = extra.officialZh;
+    if (typeof extra.officialTranslated === 'boolean') it.officialTranslated = it.officialTranslated || extra.officialTranslated;
+  }
   items.set(key, it);
 };
 
@@ -115,11 +120,21 @@ function scan(file, code) {
 }
 
 const info = appInfo();
+const official = loadOfficialI18nEntries();
+if (official) {
+  for (const entry of official.entries.values()) {
+    add(entry.en, entry.isPattern ? 'i18n:pattern' : 'i18n:exact', entry.officialZh ? `zh-CN: ${entry.officialZh}` : '', 'i18n/en.json', {
+      officialZh: entry.officialZh,
+      officialTranslated: entry.officialTranslated,
+    });
+  }
+}
 for (const f of ['main.js']) scan(f, readWebAsset(f).toString('utf8'));
 
 let list = [...items.values()].map((it) => ({
   en: it.en, kinds: [...it.kinds], count: it.count, src: [...it.src], ctx: it.ctx,
   pattern: /\{\d+\}/.test(it.en),
+  ...(it.officialZh !== undefined ? { officialZh: it.officialZh, officialTranslated: !!it.officialTranslated } : {}),
 })).sort((a, b) => a.en.localeCompare(b.en));
 
 if (DIFF) {

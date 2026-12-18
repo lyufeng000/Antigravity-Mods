@@ -14,6 +14,6 @@ export const TEMP_ROOT = fs.existsSync('D:\\Data\\.temp') ? 'D:\\Data\\.temp' : 
 export function appInfo(asarPath = ASAR) {
   if (!fs.existsSync(asarPath)) return { version: 'unknown', asarSize: 0 };
   const buf = fs.readFileSync(asarPath);
-  const m = buf.toString('latin1').match(/"productName":\s*"Antigravity",\s*"version":\s*"([^"]+)"/);
+  const m = buf.toString('latin1').match(/"productName":\s*"Antigravity"[\s\S]{0,200}?"version":\s*"([^"]+)"/);
   return { version: m ? m[1] : 'unknown', asarSize: buf.length };
 }

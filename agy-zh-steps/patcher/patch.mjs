@@ -97,12 +97,14 @@ export function applyLsStepsPatch({
   assertInspectSafe(info, '原位替换');
 
   if (info.status === 'patched') {
-    log(`中文步骤与状态补丁已处于最新状态（${info.patchedCount}/${info.totalCount}），无需重复写入`);
+    log(`中文步骤与状态补丁已处于最新状态（${info.patchedCount}/${info.totalCount}，命中 ${info.matchCount} 处），无需重复写入`);
     return {
       changed: false,
       status: 'patched',
       patchedCount: info.patchedCount,
       totalCount: info.totalCount,
+      matchCount: info.matchCount,
+      patchedMatchCount: info.patchedMatchCount,
       items: info.items,
       lsSize: buf.length,
     };
@@ -115,6 +117,8 @@ export function applyLsStepsPatch({
       status: info.status,
       patchedCount: info.patchedCount,
       totalCount: info.totalCount,
+      matchCount: info.matchCount,
+      patchedMatchCount: info.patchedMatchCount,
       items: info.items,
       lsSize: buf.length,
     };
@@ -124,11 +128,17 @@ export function applyLsStepsPatch({
   const ranges = [];
   const origAllRanges = [];
   for (const item of info.items) {
+    if (item.status === 'optional_absent') continue;
     const t = targetById.get(item.id);
-    if (item.status !== 'patched') {
-      ranges.push({ offset: item.offset, replacementBuf: Buffer.from(t.patched, 'utf8') });
+    const patchedBuf = Buffer.from(t.patched, 'utf8');
+    const origBuf = Buffer.from(t.orig, 'utf8');
+    const patchedSet = new Set(item.patchedOffsets);
+    for (const off of item.offsets) {
+      if (!patchedSet.has(off)) {
+        ranges.push({ offset: off, replacementBuf: patchedBuf });
+      }
+      origAllRanges.push({ offset: off, replacementBuf: origBuf });
     }
-    origAllRanges.push({ offset: item.offset, replacementBuf: Buffer.from(t.orig, 'utf8') });
   }
 
   const curSha = sha256Buffer(buf);
@@ -147,9 +157,11 @@ export function applyLsStepsPatch({
 
   const targetMeta = {};
   for (const item of info.items) {
+    if (item.status === 'optional_absent') continue;
     const t = targetById.get(item.id);
     targetMeta[item.id] = {
       offset: item.offset,
+      offsets: item.offsets,
       byteLength: item.byteLength,
       patched: t.patched,
     };
@@ -174,6 +186,8 @@ export function applyLsStepsPatch({
     status: 'patched',
     patchedCount: after.patchedCount,
     totalCount: after.totalCount,
+    matchCount: after.matchCount,
+    patchedMatchCount: after.patchedMatchCount,
     items: after.items,
     lsSize: buf.length,
     beforeSha256,
@@ -219,6 +233,8 @@ export function restoreLsStepsPatch({
       status: 'unpatched',
       patchedCount: 0,
       totalCount: info.totalCount,
+      matchCount: info.matchCount,
+      patchedMatchCount: 0,
       items: info.items,
       lsSize: buf.length,
     };
@@ -231,6 +247,8 @@ export function restoreLsStepsPatch({
       status: info.status,
       patchedCount: info.patchedCount,
       totalCount: info.totalCount,
+      matchCount: info.matchCount,
+      patchedMatchCount: info.patchedMatchCount,
       items: info.items,
       lsSize: buf.length,
     };
@@ -243,6 +261,8 @@ export function restoreLsStepsPatch({
       status: info.status,
       patchedCount: info.patchedCount,
       totalCount: info.totalCount,
+      matchCount: info.matchCount,
+      patchedMatchCount: info.patchedMatchCount,
       items: info.items,
       lsSize: buf.length,
     };
@@ -251,9 +271,14 @@ export function restoreLsStepsPatch({
   const targetById = new Map(targets.map((t) => [t.id, t]));
   const ranges = [];
   for (const item of info.items) {
-    if (item.status !== 'patched' && item.status !== 'outdated_patch') continue;
+    if (item.status === 'optional_absent') continue;
+    const restoreOffsets = [...item.patchedOffsets, ...item.prevOffsets];
+    if (restoreOffsets.length === 0) continue;
     const t = targetById.get(item.id);
-    ranges.push({ offset: item.offset, replacementBuf: Buffer.from(t.orig, 'utf8') });
+    const origBuf = Buffer.from(t.orig, 'utf8');
+    for (const off of restoreOffsets) {
+      ranges.push({ offset: off, replacementBuf: origBuf });
+    }
   }
 
   const curSha = sha256Buffer(buf);

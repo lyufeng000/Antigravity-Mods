@@ -522,6 +522,30 @@ test('过宽 pattern 保护：{0} of {1}、Turn {0} 及计数/短前缀模板不
   assert.equal(api.tr('Available for MyApp project'), '适用于 MyApp 项目');
 });
 
+test('单单词无标点前缀模板（如 Connect / Install / Configure {0}）不误吞完整英文长句', async () => {
+  const dict = {
+    meta: {},
+    exact: {},
+    patterns: {
+      'Connect {0}': '连接 {0}',
+      'Configure {0}': '配置 {0}',
+      'Install {0}': '安装 {0}',
+      'Download {0}': '下载 {0}',
+      'Deleted "{0}".': '已删除“{0}”。',
+    },
+  };
+  const { api } = await setup('<p>x</p>', dict);
+  assert.equal(api.tr('Connect GitHub'), '连接 GitHub');
+  assert.equal(api.tr('Connect Google Drive'), '连接 Google Drive');
+  assert.equal(api.tr('Configure Figma'), '配置 Figma');
+  assert.equal(api.tr('Download report.pdf'), '下载 report.pdf');
+  assert.equal(api.tr('Deleted "Fix auth, login, and retry logic in app.".'), '已删除“Fix auth, login, and retry logic in app.”。');
+  assert.equal(api.tr('Connect to Google Workspace, including Docs, Sheets, Slides, Drive, Calendar, and Gmail.'), null);
+  assert.equal(api.tr("Connect your agent to invideo's AI-native video editor."), null);
+  assert.equal(api.tr('Install this plugin to deploy apps, sites, and backends.'), null);
+  assert.equal(api.tr('Configure your database, storage, and auth in one place.'), null);
+});
+
 test('Swarm 面板保护与翻译：跳过 .msg-body、重入安全、正确翻译典型 Swarm 面板 UI', async () => {
   const swarmDict = {
     meta: {},
@@ -772,4 +796,306 @@ test('sidecar-main.js 原生壳运行时汉化：data:text/html 独立窗、Menu
 
   dialog.showErrorBox('Binary not found', 'Are you sure you want to quit?');
   assert.deepEqual(dialogCalls[2].args, ['未找到可执行文件', '确定要退出吗？']);
+});
+
+const SPLIT_DICT = {
+  meta: {},
+  exact: { Settings: '设置', Delete: '删除' },
+  patterns: { 'Running {0} tasks': '正在运行 {0} 个任务' },
+  supplementExact: {
+    'Stop & send': '停止并发送',
+    'Open Plugins': '打开插件',
+    'Check for Updates': '检查更新',
+  },
+  supplementPatterns: {
+    'Expires in {0}': '将在 {0} 后过期',
+  },
+};
+
+async function setupWithEnv(html, { dict = SPLIT_DICT, lang = 'en', prefs = { nativeI18n: 'decline' }, url = 'http://127.0.0.1:45678/index.html', navLang = 'en-US' } = {}) {
+  const dom = new JSDOM(`<!doctype html><html lang="${lang}"><head><title>Settings</title></head><body>${html}</body></html>`, {
+    runScripts: 'outside-only',
+    url,
+  });
+  const ipcCalls = [];
+  const execCalls = [];
+  const storage = { items: {} };
+  const fakeElectron = {
+    ipcRenderer: {
+      sendSync(channel) {
+        ipcCalls.push({ type: 'sendSync', channel });
+        if (channel === 'agy-zh:get-prefs-sync') return { ...prefs };
+        return null;
+      },
+      invoke(channel, payload) {
+        ipcCalls.push({ type: 'invoke', channel, payload });
+        if (channel === 'agy-zh:set-prefs') {
+          Object.assign(prefs, payload);
+          return Promise.resolve({ ...prefs });
+        }
+        if (channel === 'storage:get-items') return Promise.resolve({ ...storage.items });
+        if (channel === 'storage:update-items') {
+          Object.assign(storage.items, payload);
+          return Promise.resolve();
+        }
+        return Promise.resolve();
+      },
+    },
+    webFrame: {
+      executeJavaScript(src) {
+        execCalls.push(src);
+        dom.window.eval(src);
+        return Promise.resolve();
+      },
+    },
+  };
+
+  Object.defineProperty(dom.window.navigator, 'language', { value: navLang, configurable: true });
+  dom.window.electron_1 = fakeElectron;
+
+  const code = SRC.replace('/*__AGY_ZH_DICT__*/{}', () => JSON.stringify(dict));
+  dom.window.eval(code);
+  if (dom.window.document.readyState === 'loading') {
+    await new Promise((r) => dom.window.document.addEventListener('DOMContentLoaded', r, { once: true }));
+  }
+  return { dom, win: dom.window, doc: dom.window.document, api: dom.window.__AGY_ZH__, ipcCalls, execCalls, storage };
+}
+
+test('双模式切换与退让：en 全量翻译，lang 切换 zh-CN 后自动进入 supplement 并退让官方已译节点', async () => {
+  const { doc, api } = await setupWithEnv(
+    '<button id="off">Settings</button><span id="grp"></span><button id="sup">Stop &amp; send</button><p id="mixed">包含 Agent 的官方译文</p><p id="exp">Expires in 5m</p><i id="attr" title="Settings" aria-label="Open Plugins"></i>'
+  );
+  const grp = doc.getElementById('grp');
+  grp.appendChild(doc.createTextNode('Running '));
+  grp.appendChild(doc.createTextNode('3'));
+  grp.appendChild(doc.createTextNode(' tasks'));
+  await flush();
+
+  assert.equal(api.getMode(), 'full');
+  assert.equal(doc.getElementById('off').textContent, '设置');
+  assert.equal(grp.textContent, '正在运行 3 个任务');
+  assert.equal(doc.getElementById('sup').textContent, '停止并发送');
+  assert.equal(doc.getElementById('attr').getAttribute('title'), '设置');
+  assert.equal(doc.getElementById('attr').getAttribute('aria-label'), '打开插件');
+
+  // 切换到官方中文：mode 变成 supplement，官方已译单节点和 group 干净退让还原，补盲词条与菜单 IPC 仍翻译，含中文节点不二次改写
+  doc.documentElement.setAttribute('lang', 'zh-CN');
+  await flush();
+  assert.equal(api.getMode(), 'supplement');
+  assert.equal(doc.getElementById('off').textContent, 'Settings');
+  assert.equal(grp.childNodes[0].data, 'Running ');
+  assert.equal(grp.childNodes[1].data, '3');
+  assert.equal(grp.childNodes[2].data, ' tasks');
+  assert.equal(doc.getElementById('sup').textContent, '停止并发送');
+  assert.equal(doc.getElementById('exp').textContent, '将在 5m 后过期');
+  assert.equal(doc.getElementById('mixed').textContent, '包含 Agent 的官方译文');
+  assert.equal(doc.getElementById('attr').getAttribute('title'), 'Settings');
+  assert.equal(doc.getElementById('attr').getAttribute('aria-label'), '打开插件');
+  assert.equal(api.tr('Settings'), null);
+  assert.equal(api.trFull('Settings'), '设置');
+
+  // Electron IPC 菜单始终走全量
+  const menu = api.translateMenuItems([{ label: 'Settings' }, { label: 'Check for Updates' }]);
+  assert.equal(menu[0].label, '设置');
+  assert.equal(menu[1].label, '检查更新');
+});
+
+test('冷启动 off -> supplement 补扫 & 用户切回英文尊重 off 模式', async () => {
+  const { doc, api } = await setupWithEnv(
+    '<button id="off">Settings</button><button id="sup">Stop &amp; send</button>',
+    { prefs: { nativeI18n: 'enable' }, lang: 'en' }
+  );
+  // 已选择开启官方中文，初始 lang="en" 等待官方语言包加载时处于 off，不强改界面
+  assert.equal(api.getMode(), 'off');
+  assert.equal(doc.getElementById('off').textContent, 'Settings');
+  assert.equal(doc.getElementById('sup').textContent, 'Stop & send');
+
+  // 官方语言包就绪，lang 变为 zh-CN：进入 supplement 并补扫已挂载节点
+  doc.documentElement.setAttribute('lang', 'zh-CN');
+  await flush();
+  assert.equal(api.getMode(), 'supplement');
+  assert.equal(doc.getElementById('off').textContent, 'Settings');
+  assert.equal(doc.getElementById('sup').textContent, '停止并发送');
+
+  // 用户在官方设置切回英文（lang="en"）：进入 off 并退让补盲文案，尊重用户选择
+  doc.documentElement.setAttribute('lang', 'en');
+  await flush();
+  assert.equal(api.getMode(), 'off');
+  assert.equal(doc.getElementById('sup').textContent, 'Stop & send');
+});
+
+test('被动检测询问卡片：ask 状态弹窗、拒绝持久化、开启解锁并写入 agy.locale', async () => {
+  // 场景 1：点击“继续用插件汉化”
+  {
+    const { win, doc, api, ipcCalls } = await setupWithEnv('<div></div>', { prefs: { nativeI18n: 'ask' } });
+    api.handleMendelInfo({ nativeServerEnabled: false, injected: false });
+    await new Promise((r) => setTimeout(r, 1300));
+    const card = doc.getElementById('agy-zh-native-i18n-prompt');
+    assert.ok(card);
+    assert.equal(card.getAttribute('data-agy-zh-skip'), '1');
+    card.querySelector('[data-action="decline-native"]').click();
+    await flush();
+    assert.equal(doc.getElementById('agy-zh-native-i18n-prompt'), null);
+    assert.ok(ipcCalls.some((c) => c.channel === 'agy-zh:set-prefs' && c.payload.nativeI18n === 'decline'));
+    api.stop();
+    win.close();
+  }
+
+  // 场景 2：点击“开启官方中文”（英文系统自动写入 agy.locale: 'zh-CN'）
+  {
+    const { win, doc, api, ipcCalls, storage } = await setupWithEnv('<div></div>', { prefs: { nativeI18n: 'ask' }, navLang: 'en-US' });
+    api.handleMendelInfo({ nativeServerEnabled: false, injected: false });
+    await new Promise((r) => setTimeout(r, 1300));
+    const card = doc.getElementById('agy-zh-native-i18n-prompt');
+    assert.ok(card);
+    card.querySelector('[data-action="enable-native"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(ipcCalls.some((c) => c.channel === 'agy-zh:set-prefs' && c.payload.nativeI18n === 'enable'));
+    assert.equal(storage.items['agy.locale'], 'zh-CN');
+    api.stop();
+    win.close();
+  }
+
+  // 场景 3：弹窗倒计时期间官方切换为 zh-CN，则自动取消不再弹出
+  {
+    const { win, doc, api } = await setupWithEnv('<div></div>', { prefs: { nativeI18n: 'ask' } });
+    api.handleMendelInfo({ nativeServerEnabled: false, injected: false });
+    doc.documentElement.setAttribute('lang', 'zh-CN');
+    await new Promise((r) => setTimeout(r, 1300));
+    assert.equal(doc.getElementById('agy-zh-native-i18n-prompt'), null);
+    api.stop();
+    win.close();
+  }
+
+  // 场景 4：默认配置（decline）不自动弹窗，通过 Ctrl+Alt+Shift+L（openNativeI18nPrompt）可手动呼出并开启官方中文
+  {
+    const { win, doc, api, ipcCalls } = await setupWithEnv('<div></div>');
+    assert.equal(api.getPrefs().nativeI18n, 'decline');
+    api.handleMendelInfo({ nativeServerEnabled: false, injected: false });
+    await new Promise((r) => setTimeout(r, 1300));
+    assert.equal(doc.getElementById('agy-zh-native-i18n-prompt'), null);
+    const manualCard = api.openNativeI18nPrompt();
+    assert.ok(manualCard);
+    assert.equal(manualCard.getAttribute('data-agy-zh-skip'), '1');
+    manualCard.querySelector('[data-action="enable-native"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(ipcCalls.some((c) => c.channel === 'agy-zh:set-prefs' && c.payload.nativeI18n === 'enable'));
+    api.stop();
+    win.close();
+  }
+});
+
+test('Main World Mendel 钩子：链式保留前序装饰器、被动探测与稳定注入 enable-i18n', async () => {
+  const { win, api } = await setupWithEnv('<div></div>', { prefs: { nativeI18n: 'enable' } });
+  const prevCalls = [];
+  // 通过 set() 挂入前序装饰器，保留本层 Mendel 装饰器
+  win.__JETSKI_LS_CLIENT_DECORATOR__ = function (c) {
+    prevCalls.push('base');
+    return new Proxy(c, {
+      get(t, p) { return p === 'baseTagged' ? true : Reflect.get(t, p, t); },
+    });
+  };
+  // 再模拟同级补丁以 Object.defineProperty + Proxy 链式叠加在后面
+  let prev2 = win.__JETSKI_LS_CLIENT_DECORATOR__;
+  Object.defineProperty(win, '__JETSKI_LS_CLIENT_DECORATOR__', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return function (c) {
+        prevCalls.push('sibling');
+        const d = typeof prev2 === 'function' ? prev2(c) : c;
+        return new Proxy(d, {
+          get(t, p) { return p === 'extraTagged' ? true : Reflect.get(t, p, t); },
+        });
+      };
+    },
+    set(v) { prev2 = v; },
+  });
+
+  const baseClient = {
+    async getMendelFlags() {
+      return {
+        experimentConfig: {
+          experiments: [
+            { $typeName: 'exa.codeium_common_pb.ExperimentWithVariant', keyString: 'other-flag', disabled: false },
+          ],
+        },
+      };
+    },
+  };
+
+  const wrapped = win.__JETSKI_LS_CLIENT_DECORATOR__(baseClient);
+  assert.deepEqual(prevCalls, ['sibling', 'base']);
+  assert.equal(wrapped.extraTagged, true);
+  assert.equal(wrapped.baseTagged, true);
+
+  const r1 = await wrapped.getMendelFlags();
+  const r2 = await wrapped.getMendelFlags();
+  await new Promise((r) => setTimeout(r, 25));
+  const f1 = r1.experimentConfig.experiments.find((e) => e.keyString === 'enable-i18n');
+  const f2 = r2.experimentConfig.experiments.find((e) => e.keyString === 'enable-i18n');
+  assert.ok(f1 && f1.disabled === false);
+  assert.equal(f1.$typeName, 'exa.codeium_common_pb.ExperimentWithVariant');
+  assert.strictEqual(f1, f2); // 同一对象引用，满足 protobuf 相等缓存
+  assert.equal(api.getMendelState().nativeServerEnabled, false);
+  assert.equal(api.getMendelState().injected, true);
+  api.stop();
+  win.close();
+});
+
+test('sidecar-main.js：合并 split 词典全量翻译原生壳 & prefs IPC 读写与兜底', async () => {
+  const os = await import('node:os');
+  const tmpDir = fs.mkdtempSync(path.join(os.default.tmpdir(), 'agy-zh-prefs-'));
+  const prefsFile = path.join(tmpDir, 'agy-zh-prefs.json');
+  try {
+    const sb = {
+      globalThis: {},
+      require: (m) => {
+        if (m === 'fs') return fs;
+        if (m === 'path') return path;
+        throw new Error(`unexpected require: ${m}`);
+      },
+      process,
+      Object, Array, Map, Set, RegExp, Error, Promise, JSON,
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(SIDECAR_MAIN_SRC, sb);
+    const mod = sb.globalThis.__AGY_ZH_SIDECAR__;
+
+    // 1. 合并 split 词典
+    const tr = mod.createShellTranslator(SPLIT_DICT);
+    assert.equal(tr.trText('Settings'), '设置');
+    assert.equal(tr.trText('Stop & send'), '停止并发送');
+    assert.equal(tr.trText('Running 4 tasks'), '正在运行 4 个任务');
+    assert.equal(tr.trText('Expires in 10m'), '将在 10m 后过期');
+
+    // 2. prefs IPC 读写与非法值兜底
+    const syncListeners = new Map();
+    const handlers = new Map();
+    const fakeIpcMain = {
+      on: (ch, fn) => syncListeners.set(ch, fn),
+      handle: (ch, fn) => handlers.set(ch, fn),
+      removeAllListeners: (ch) => syncListeners.delete(ch),
+      removeHandler: (ch) => handlers.delete(ch),
+    };
+    assert.equal(mod.installPrefsIpc({ ipcMain: fakeIpcMain, prefsFile, fs, path }), true);
+
+    const ev = {};
+    syncListeners.get('agy-zh:get-prefs-sync')(ev);
+    assert.deepEqual({ ...ev.returnValue }, { nativeI18n: 'decline' });
+
+    const saved = await handlers.get('agy-zh:set-prefs')({}, { nativeI18n: 'enable' });
+    assert.deepEqual({ ...saved }, { nativeI18n: 'enable' });
+    assert.equal(JSON.parse(fs.readFileSync(prefsFile, 'utf8')).nativeI18n, 'enable');
+
+    // 非法值回退为 decline
+    const bad = await handlers.get('agy-zh:set-prefs')({}, { nativeI18n: 'invalid' });
+    assert.deepEqual({ ...bad }, { nativeI18n: 'decline' });
+
+    const ev2 = {};
+    syncListeners.get('agy-zh:get-prefs-sync')(ev2);
+    assert.deepEqual({ ...ev2.returnValue }, { nativeI18n: 'decline' });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

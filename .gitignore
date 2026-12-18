@@ -7,3 +7,4 @@ agy-periodic-model/equiv-api-cost.json
 *.tmp
 .DS_Store
 Thumbs.db
+outputs/

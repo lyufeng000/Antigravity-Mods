@@ -251,7 +251,7 @@ export function inspectState() {
   }
   const buf = fs.readFileSync(ASAR);
   const raw = buf.toString('latin1');
-  const m = raw.match(/"productName":\s*"Antigravity",\s*"version":\s*"([^"]+)"/);
+  const m = raw.match(/"productName":\s*"Antigravity"[\s\S]{0,200}?"version":\s*"([^"]+)"/);
   const version = m ? m[1] : 'unknown';
   const zhPatched = raw.includes(ZH_BEGIN) && raw.includes(ZH_MAIN_BEGIN);
   const quotaPatched = raw.includes(QUOTA_BEGIN) && raw.includes(QUOTA_MAIN_BEGIN);
@@ -644,6 +644,9 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
       }
       const asarText = selectedAsar.length > 0 ? `，共校验 ${cmpFiles} 个 asar 文件` : '';
       log(`补丁同步完成（Antigravity ${version}，已启用 ${sel.size}/${ALL_PATCH_IDS.length} 项${asarText}${lsOffsetText}${stepsText}）`);
+      if (sel.has('zh-cn')) {
+        log('提示：默认使用插件全量汉化，未开启官方中文；如需开启官方内置中文，在客户端内按 Ctrl+Alt+Shift+L 即可随时热切换。');
+      }
     } else {
       const asarText = selectedAsar.length > 0 ? `，共校验 ${cmpFiles} 个 asar 文件` : '，跳过 asar 重打包';
       log(`合并 dry-run 预检通过（Antigravity ${version}，计划启用 ${sel.size}/${ALL_PATCH_IDS.length} 项${asarText}）`);
@@ -784,7 +787,10 @@ export function runPreflight({ selected = ALL_PATCH_IDS, skipLint = false } = {}
         version: appInfo().version,
         dryRun: true,
       });
-      return `中文步骤与状态提示词校验：通过（${stepsMetaInfo.count} 处共 ${stepsMetaInfo.totalBytes} 字节，状态 ${stepsDry.status}，${stepsDry.patchedCount}/${stepsDry.totalCount}）`;
+      const hitText = stepsDry.matchCount && stepsDry.matchCount !== stepsDry.totalCount
+        ? `命中 ${stepsDry.matchCount} 处，`
+        : '';
+      return `中文步骤与状态提示词校验：通过（${stepsMetaInfo.count} 项共 ${stepsMetaInfo.totalBytes} 字节，${hitText}状态 ${stepsDry.status}，${stepsDry.patchedCount}/${stepsDry.totalCount}）`;
     });
   }
 
@@ -1253,6 +1259,9 @@ async function main() {
 
   console.log(`\n已在后台准备就绪（PID=${pid}，等待窗口最长 ${formatWaitWindow(WAIT_EXIT_TIMEOUT_MS)}），当前检测到 ${activeAppProcs} 个 Antigravity 进程、${activeLsProcs} 个 language_server 进程。`);
   console.log(`请关闭所有 Antigravity 窗口，待全部进程彻底关闭后约 3～5 秒内将自动完成${action === 'patch' ? '补丁同步' : '还原'}并重新打开应用。`);
+  if (action === 'patch' && parsedSelection.includes('zh-cn')) {
+    console.log('提示：默认使用插件全量汉化，未开启官方中文；如需开启官方内置中文，在客户端内按 Ctrl+Alt+Shift+L 即可随时热切换。');
+  }
   console.log(`日志文件：${LOG_FILE}`);
 }
 

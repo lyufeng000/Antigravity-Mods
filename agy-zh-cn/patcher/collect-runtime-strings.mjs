@@ -30,7 +30,8 @@ function compilePatterns(patternsObj = {}) {
     const litText = key.replace(/\{\d+\}/g, '');
     if (!/[A-Za-z]/.test(litText)) continue;
     const litLetters = (litText.match(/[A-Za-z]/g) || []).length;
-    const shortGuard = litLetters <= 6 && !litText.includes(':');
+    const litWords = (litText.match(/[A-Za-z]+/g) || []).length;
+    const shortGuard = (litLetters <= 6 || (litWords === 1 && !/[()[\]"{},.:;!?#]/.test(litText))) && !litText.includes(':');
     const maxCapWords = litLetters <= 4 ? 4 : 6;
     const parts = key.split(/(\{\d+\})/);
     let re = '^';

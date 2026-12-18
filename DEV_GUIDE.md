@@ -14,7 +14,7 @@
   - `agy-periodic-model/`：Gemini 4 元素周期表模型选择器（含二级菜单与周额度显示）
   - `agy-win-notify/`：Windows 系统通知点击跳转修复（绑定 AUMID、保活 Notification、修复 BaseWindow 派发与强制窗口前置）
   - `agy-zh-title/`：中文对话标题生成（`language_server.exe` 提示词原位替换）
-  - `agy-zh-steps/`：中文步骤与状态摘要生成（`language_server.exe` 14 处步骤清单、焦点状态、UI 标签及 Swarm 留言板/派单/概览提示词原位替换）
+  - `agy-zh-steps/`：中文步骤与状态摘要生成（`language_server.exe` 16 项步骤清单、焦点状态、UI 标签及 Swarm 留言板/派单/概览提示词原位替换，支持多副本变体）
   - `agy-compact-retitle/`：压缩后自动重命名标题（原生 `PreInvocation` + `Stop` 钩子插件）
   - 共享基础设施：`package.json`（根目录共享依赖 `@electron/asar` / `acorn` / `acorn-walk` / `jsdom`）、`.backup/`（纯净原包与元信息池）、`repatch-all.mjs`（9 项联合编排器）、`AGENTS.md`（Agent 生效引导流程）、`README.md`
 - **标准模块目录骨架**：新增或重构注入型功能模块时，须按如下结构落盘：

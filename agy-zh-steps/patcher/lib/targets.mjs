@@ -145,6 +145,7 @@ export const TARGETS = [
     id: 'swarm_worker_board_rules',
     label: '协作 Worker 留言板中文规范 (<swarm_worker>)',
     kind: 'text',
+    allowMultiple: true,
     anchor: '- Keep posts short. ',
     orig: [
       '- Keep posts short. Every agent pays for every message in context.',
@@ -167,8 +168,9 @@ export const TARGETS = [
   },
   {
     id: 'swarm_coordinator_brief_rule',
-    label: '协作总控派单与发帖中文规范 (native_swarm)',
+    label: '协作总控派单与发帖中文规范 (native_swarm / sizing)',
     kind: 'text',
+    allowMultiple: true,
     anchor: '**The brief is public.**',
     orig: [
       '**The brief is public.** `add` posts it to the board as you, `@parser <brief>`,',
@@ -183,6 +185,51 @@ export const TARGETS = [
       'and board posts in Simplified Chinese (简体中文), keeping @mentions, [done],',
       'paths and code verbatim. Every member reads the board, so keep briefs accurate',
       'and public here.',
+    ].join('\n'),
+  },
+  {
+    id: 'swarm_worker_coordination_board_rules',
+    label: '协作 Worker 留言板中文规范 (coordination)',
+    kind: 'text',
+    allowMultiple: true,
+    optional: true,
+    anchor: '- Keep posts concise (',
+    orig: [
+      '- Keep posts concise (<= ~1,200–1,500 chars): state the outcome, changed paths',
+      '  (and isolated workspace path if any), key interface signatures, and check',
+      '  command with pass/fail counts — or concrete functional/spec defects with',
+      '  file/line citations if verifying. Keep any requested',
+      '  "Screenshot: <path> | <caption>" line on its own line. Never paste diffs,',
+      '  full files, raw logs, or a bare "done" with no facts: every agent pays for',
+      '  every message in context.',
+    ].join('\n'),
+    patched: [
+      '- Keep posts concise (<= ~1,200–1,500 chars) in Simplified Chinese (简体中文),',
+      '  keeping @mentions, [checkpoint]/[done], paths, code, and logs verbatim: state',
+      '  the outcome, changed/workspace paths, key signatures, and check pass/fail',
+      '  counts (or concrete defects with file/line citations). Keep any requested',
+      '  "Screenshot: <path> | <caption>" line on its own line. Never paste diffs,',
+      '  full files, raw logs, or a bare "done": every agent pays for each message.',
+    ].join('\n'),
+  },
+  {
+    id: 'swarm_coordinator_coordination_brief_rule',
+    label: '协作总控派单与发帖中文规范 (native_swarm_coordination)',
+    kind: 'text',
+    allowMultiple: true,
+    optional: true,
+    anchor: '**The brief is public and self-contained.**',
+    orig: [
+      '**The brief is public and self-contained.** `add` posts `@parser <brief>` on',
+      'the board (nothing private) and starts the worker fresh unless forked; workers',
+      'already carry board, `[checkpoint]`, resource, and `@mention` rules in',
+      '`<swarm_worker>`, so skip boilerplate and raw logs. Include:',
+    ].join('\n'),
+    patched: [
+      '**The brief is public and self-contained.** `add` posts `@<name> <brief>` on',
+      'the board and starts the worker fresh unless forked. Always write briefs and',
+      'board posts in Simplified Chinese (简体中文), keeping @mentions, [checkpoint],',
+      '[done], paths & code verbatim. Skip logs. Include:',
     ].join('\n'),
   },
   {
@@ -229,6 +276,14 @@ export function validateTargets(targets = TARGETS) {
     seenIds.add(t.id);
 
     const { id, label = id, kind = 'text', anchor, orig, patched } = t;
+    const allowMultiple = Boolean(t.allowMultiple);
+    const optional = Boolean(t.optional);
+    if (t.allowMultiple !== undefined && typeof t.allowMultiple !== 'boolean') {
+      throw new Error(`${id}: allowMultiple 必须是布尔值`);
+    }
+    if (t.optional !== undefined && typeof t.optional !== 'boolean') {
+      throw new Error(`${id}: optional 必须是布尔值`);
+    }
     if (typeof anchor !== 'string' || !anchor.length) throw new Error(`${id}: anchor 不能为空`);
     if (typeof orig !== 'string' || !orig.length) throw new Error(`${id}: orig 不能为空`);
     if (typeof patched !== 'string' || !patched.length) throw new Error(`${id}: patched 不能为空`);
@@ -238,6 +293,9 @@ export function validateTargets(targets = TARGETS) {
     }
     if (!orig.startsWith(anchor)) throw new Error(`${id}: orig 必须以 anchor 开头`);
     if (!patched.startsWith(anchor)) throw new Error(`${id}: patched 必须以 anchor 开头`);
+    if (orig.indexOf(anchor, 1) !== -1 || patched.indexOf(anchor, 1) !== -1) {
+      throw new Error(`${id}: anchor 不得在 orig 或 patched 正文内部重复出现`);
+    }
 
     const origBuf = Buffer.from(orig, 'utf8');
     const patchedBuf = Buffer.from(patched, 'utf8');
@@ -261,7 +319,7 @@ export function validateTargets(targets = TARGETS) {
     }
 
     totalBytes += origBuf.length;
-    items.push({ id, label, kind, byteLength: origBuf.length });
+    items.push({ id, label, kind, byteLength: origBuf.length, allowMultiple, optional });
   }
 
   return { count: items.length, totalBytes, items };
@@ -341,14 +399,41 @@ export function inspectBuffer(buf, { targets = TARGETS, previousPatchedMap = nul
       prevOffsets = findAllOffsets(buf, Buffer.from(prevStr, 'utf8'));
     }
 
+    const allowMultiple = Boolean(t.allowMultiple);
+    const optional = Boolean(t.optional);
     const anchorOffsets = findAllOffsets(buf, anchorBuf);
-    const totalMatches = origOffsets.length + patchedOffsets.length + prevOffsets.length;
+    const matchedOffsets = [...origOffsets, ...patchedOffsets, ...prevOffsets].sort((a, b) => a - b);
+    const matchedSet = new Set(matchedOffsets);
+    const unmatchedAnchorOffsets = anchorOffsets.filter((off) => !matchedSet.has(off));
+    const totalMatches = matchedOffsets.length;
 
-    let status = 'not_found';
+    let status = optional ? 'optional_absent' : 'not_found';
     let offset = -1;
+    let offsets = [];
     let currentPreview = null;
 
-    if (
+    if (allowMultiple) {
+      if (unmatchedAnchorOffsets.length > 0) {
+        status = 'prompt_changed';
+        offset = unmatchedAnchorOffsets[0];
+        currentPreview = buf
+          .subarray(offset, Math.min(buf.length, offset + Math.max(byteLength + 100, 320)))
+          .toString('utf8')
+          .replace(/[\x00-\x08\x0b-\x1f]/g, '.');
+      } else if (totalMatches > 0) {
+        offsets = matchedOffsets;
+        offset = matchedOffsets[0];
+        if (patchedOffsets.length === totalMatches) {
+          status = 'patched';
+        } else if (origOffsets.length === totalMatches) {
+          status = 'unpatched';
+        } else if (origOffsets.length === 0 && prevOffsets.length > 0) {
+          status = 'outdated_patch';
+        } else {
+          status = 'partial';
+        }
+      }
+    } else if (
       origOffsets.length > 1
       || patchedOffsets.length > 1
       || prevOffsets.length > 1
@@ -360,12 +445,15 @@ export function inspectBuffer(buf, { targets = TARGETS, previousPatchedMap = nul
     } else if (patchedOffsets.length === 1) {
       status = 'patched';
       offset = patchedOffsets[0];
+      offsets = [offset];
     } else if (origOffsets.length === 1) {
       status = 'unpatched';
       offset = origOffsets[0];
+      offsets = [offset];
     } else if (prevOffsets.length === 1) {
       status = 'outdated_patch';
       offset = prevOffsets[0];
+      offsets = [offset];
     } else if (anchorOffsets.length === 1) {
       status = 'prompt_changed';
       offset = anchorOffsets[0];
@@ -375,19 +463,29 @@ export function inspectBuffer(buf, { targets = TARGETS, previousPatchedMap = nul
         .replace(/[\x00-\x08\x0b-\x1f]/g, '.');
     }
 
+    const checkOffsets = offsets.length > 0 ? offsets : (offset >= 0 ? [offset] : []);
     let itemOverlapsZip = false;
-    if (offset >= 0 && webZipRange) {
-      const end = offset + byteLength;
-      itemOverlapsZip = offset < webZipRange.end && end > webZipRange.start;
-      if (itemOverlapsZip) overlapsWebZip = true;
+    if (webZipRange && checkOffsets.length > 0) {
+      for (const off of checkOffsets) {
+        const end = off + byteLength;
+        if (off < webZipRange.end && end > webZipRange.start) {
+          itemOverlapsZip = true;
+          overlapsWebZip = true;
+          break;
+        }
+      }
     }
 
     items.push({
       id: t.id,
       label: t.label ?? t.id,
       kind: t.kind ?? 'text',
+      allowMultiple,
+      optional,
       status,
       offset,
+      offsets,
+      matchCount: offsets.length,
       byteLength,
       origOffsets,
       patchedOffsets,
@@ -398,11 +496,15 @@ export function inspectBuffer(buf, { targets = TARGETS, previousPatchedMap = nul
     });
   }
 
-  // 检查全部有效区间是否两两重叠
-  const validIntervals = items
-    .filter((it) => it.offset >= 0)
-    .map((it) => ({ id: it.id, start: it.offset, end: it.offset + it.byteLength }))
-    .sort((a, b) => a.start - b.start);
+  // 检查全部有效区间（含多副本各偏移）是否两两重叠
+  const validIntervals = [];
+  for (const it of items) {
+    const offs = it.offsets.length > 0 ? it.offsets : (it.offset >= 0 ? [it.offset] : []);
+    for (const off of offs) {
+      validIntervals.push({ id: it.id, start: off, end: off + it.byteLength });
+    }
+  }
+  validIntervals.sort((a, b) => a.start - b.start);
   let hasOverlap = false;
   for (let i = 1; i < validIntervals.length; i++) {
     if (validIntervals[i].start < validIntervals[i - 1].end) {
@@ -411,30 +513,36 @@ export function inspectBuffer(buf, { targets = TARGETS, previousPatchedMap = nul
     }
   }
 
-  const countOf = (st) => items.filter((it) => it.status === st).length;
+  const activeItems = items.filter((it) => it.status !== 'optional_absent');
+  const countOf = (st) => activeItems.filter((it) => it.status === st).length;
   const patchedCount = countOf('patched');
   const unpatchedCount = countOf('unpatched');
   const outdatedCount = countOf('outdated_patch');
-  const ambiguousItems = items.filter((it) => it.status === 'ambiguous');
-  const changedItems = items.filter((it) => it.status === 'prompt_changed');
-  const notFoundItems = items.filter((it) => it.status === 'not_found');
+  const ambiguousItems = activeItems.filter((it) => it.status === 'ambiguous');
+  const changedItems = activeItems.filter((it) => it.status === 'prompt_changed');
+  const notFoundItems = activeItems.filter((it) => it.status === 'not_found');
+  const matchCount = activeItems.reduce((sum, it) => sum + it.offsets.length, 0);
+  const patchedMatchCount = activeItems.reduce((sum, it) => sum + it.patchedOffsets.length, 0);
 
   let status;
   if (ambiguousItems.length > 0) status = 'ambiguous';
   else if (changedItems.length > 0) status = 'prompt_changed';
   else if (notFoundItems.length > 0) status = 'not_found';
   else if (hasOverlap) status = 'overlap';
-  else if (patchedCount === items.length) status = 'patched';
-  else if (unpatchedCount === items.length) status = 'unpatched';
+  else if (activeItems.length === 0) status = 'not_found';
+  else if (patchedCount === activeItems.length) status = 'patched';
+  else if (unpatchedCount === activeItems.length) status = 'unpatched';
   else if (outdatedCount > 0) status = 'outdated_patch';
   else status = 'partial';
 
   return {
     status,
-    totalCount: items.length,
+    totalCount: activeItems.length,
     patchedCount,
     unpatchedCount,
     outdatedCount,
+    matchCount,
+    patchedMatchCount,
     items,
     webZipRange,
     overlapsWebZip,
@@ -473,9 +581,13 @@ export function patchBuffer(buf, opts = {}) {
 
   const targetById = new Map(targets.map((t) => [t.id, t]));
   for (const item of info.items) {
-    if (item.status === 'patched') continue;
+    if (item.status === 'optional_absent' || item.status === 'patched') continue;
     const t = targetById.get(item.id);
-    Buffer.from(t.patched, 'utf8').copy(out, item.offset);
+    const patchedBuf = Buffer.from(t.patched, 'utf8');
+    const patchedSet = new Set(item.patchedOffsets);
+    for (const off of item.offsets) {
+      if (!patchedSet.has(off)) patchedBuf.copy(out, off);
+    }
   }
 
   const after = inspectBuffer(out, { ...opts, targets });
@@ -511,10 +623,15 @@ export function restoreBuffer(buf, opts = {}) {
   const targetById = new Map(targets.map((t) => [t.id, t]));
   let changed = false;
   for (const item of info.items) {
-    if (item.status !== 'patched' && item.status !== 'outdated_patch') continue;
+    if (item.status === 'optional_absent') continue;
+    const restoreOffsets = [...item.patchedOffsets, ...item.prevOffsets];
+    if (restoreOffsets.length === 0) continue;
     const t = targetById.get(item.id);
-    Buffer.from(t.orig, 'utf8').copy(out, item.offset);
-    changed = true;
+    const origBuf = Buffer.from(t.orig, 'utf8');
+    for (const off of restoreOffsets) {
+      origBuf.copy(out, off);
+      changed = true;
+    }
   }
 
   if (!changed) {

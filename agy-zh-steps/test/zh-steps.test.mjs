@@ -44,12 +44,18 @@ function buildSyntheticZip() {
 function makeSyntheticBinary({
   overrides = {},
   repeatTargetId = null,
+  repeatTargetIds = [],
+  omitTargetIds = [],
   includeTitlePrompt = false,
   putTargetInZip = null,
 } = {}) {
   const head = Buffer.from('SYNTHETIC_PE_HEADER_AND_CODE_'.repeat(30), 'utf8');
   const sep = Buffer.from('_SECTION_PADDING_BYTES_'.repeat(12), 'utf8');
   const tail = Buffer.from('_RODATA_TAIL_PADDING_'.repeat(50), 'utf8');
+
+  const repeatSet = new Set(repeatTargetIds);
+  if (repeatTargetId) repeatSet.add(repeatTargetId);
+  const omitSet = new Set(omitTargetIds);
 
   const parts = [head];
   const segments = [];
@@ -63,12 +69,17 @@ function makeSyntheticBinary({
   }
 
   for (const t of TARGETS) {
-    const val = overrides[t.id] !== undefined ? overrides[t.id] : t.orig;
-    const pBuf = Buffer.from(val, 'utf8');
-    segments.push({ id: t.id, offset: cursor, len: pBuf.length });
-    parts.push(pBuf, sep);
-    cursor += pBuf.length + sep.length;
-    if (repeatTargetId === t.id) {
+    if (omitSet.has(t.id)) continue;
+    const rawOverride = overrides[t.id];
+    const values = Array.isArray(rawOverride)
+      ? rawOverride
+      : [rawOverride !== undefined ? rawOverride : t.orig];
+    if (!Array.isArray(rawOverride) && repeatSet.has(t.id)) {
+      values.push(values[0]);
+    }
+    for (const val of values) {
+      const pBuf = Buffer.from(val, 'utf8');
+      segments.push({ id: t.id, offset: cursor, len: pBuf.length });
       parts.push(pBuf, sep);
       cursor += pBuf.length + sep.length;
     }
@@ -108,10 +119,10 @@ function withTempWorkspace(fn) {
   }
 }
 
-test('validateTargets 校验全部 14 项严格等长 UTF-8、struct_tag 与 json_prop 语法合法且 anchor 匹配', () => {
+test('validateTargets 校验全部 16 项严格等长 UTF-8、struct_tag 与 json_prop 语法合法且 anchor 匹配', () => {
   const summary = validateTargets();
-  assert.equal(summary.count, 14);
-  assert.equal(TARGETS.length, 14);
+  assert.equal(summary.count, 16);
+  assert.equal(TARGETS.length, 16);
   for (const t of TARGETS) {
     const origBytes = Buffer.byteLength(t.orig, 'utf8');
     const patchedBytes = Buffer.byteLength(t.patched, 'utf8');
@@ -133,7 +144,7 @@ test('validateTargets 校验全部 14 项严格等长 UTF-8、struct_tag 与 jso
   }
 });
 
-test('applyLsStepsPatch 正常一次性原子替换 14 处、保持总长及间隔/ZIP 区间无损并写入 meta', () => {
+test('applyLsStepsPatch 正常一次性原子替换 16 处、保持总长及间隔/ZIP 区间无损并写入 meta', () => {
   withTempWorkspace((dir) => {
     const lsPath = path.join(dir, 'language_server.exe');
     const metaFile = path.join(dir, 'language_server.steps-meta.json');
@@ -144,20 +155,20 @@ test('applyLsStepsPatch 正常一次性原子替换 14 处、保持总长及间�
     const before = inspectLsStepsState(lsPath, metaFile);
     assert.equal(before.status, 'unpatched');
     assert.equal(before.patchedCount, 0);
-    assert.equal(before.unpatchedCount, 14);
+    assert.equal(before.unpatchedCount, 16);
     assert.equal(before.overlapsWebZip, false);
     assert.equal(before.hasOverlap, false);
 
-    const res = applyLsStepsPatch({ lsPath, metaFile, version: '2.34.0' });
+    const res = applyLsStepsPatch({ lsPath, metaFile, version: '2.40.0' });
     assert.equal(res.changed, true);
     assert.equal(res.status, 'patched');
-    assert.equal(res.patchedCount, 14);
-    assert.equal(res.totalCount, 14);
+    assert.equal(res.patchedCount, 16);
+    assert.equal(res.totalCount, 16);
 
     const patchedBuf = fs.readFileSync(lsPath);
     assert.equal(patchedBuf.length, origBuf.length);
 
-    // 校验 14 处以外的所有字节（含间隙与尾部模拟 ZIP）与原文件逐字节一致
+    // 校验 16 处以外的所有字节（含间隙与尾部模拟 ZIP）与原文件逐字节一致
     let cursor = 0;
     for (let i = 0; i < TARGETS.length; i++) {
       const t = TARGETS[i];
@@ -172,10 +183,10 @@ test('applyLsStepsPatch 正常一次性原子替换 14 处、保持总长及间�
     assert.ok(patchedBuf.subarray(cursor).equals(origBuf.subarray(cursor)), '尾部数据及 ZIP 被意外修改');
 
     const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
-    assert.equal(meta.version, '2.34.0');
+    assert.equal(meta.version, '2.40.0');
     assert.equal(meta.beforeSha256, origSha);
     assert.equal(meta.afterSha256, sha256(patchedBuf));
-    assert.equal(Object.keys(meta.targets).length, 14);
+    assert.equal(Object.keys(meta.targets).length, 16);
     for (const t of TARGETS) {
       assert.equal(meta.targets[t.id].patched, t.patched);
     }
@@ -411,5 +422,132 @@ test('builtinChecksumFile：dryRun 不删除 .checksum，真实 patch 与 restor
 
     restoreLsStepsPatch({ lsPath, metaFile, version: '2.36.0', builtinChecksumFile: checksumFile });
     assert.equal(fs.existsSync(checksumFile), false);
+  });
+});
+
+test('多副本同步替换与无损还原（模拟 2.40.0 native_swarm + native_swarm_sizing 双副本）', () => {
+  withTempWorkspace((dir) => {
+    const lsPath = path.join(dir, 'language_server.exe');
+    const metaFile = path.join(dir, 'language_server.steps-meta.json');
+    const multiIds = ['swarm_worker_board_rules', 'swarm_coordinator_brief_rule'];
+    const { buf: origBuf, segments } = makeSyntheticBinary({ repeatTargetIds: multiIds });
+    fs.writeFileSync(lsPath, origBuf);
+    const origSha = sha256(origBuf);
+
+    const before = inspectLsStepsState(lsPath, metaFile);
+    assert.equal(before.status, 'unpatched');
+    assert.equal(before.totalCount, 16);
+    assert.equal(before.matchCount, 18);
+    for (const id of multiIds) {
+      const it = before.items.find((x) => x.id === id);
+      assert.equal(it.offsets.length, 2);
+      assert.equal(it.status, 'unpatched');
+    }
+
+    const applied = applyLsStepsPatch({ lsPath, metaFile, version: '2.40.0' });
+    assert.equal(applied.changed, true);
+    assert.equal(applied.status, 'patched');
+    assert.equal(applied.patchedCount, 16);
+    assert.equal(applied.matchCount, 18);
+    assert.equal(applied.patchedMatchCount, 18);
+
+    const patchedBuf = fs.readFileSync(lsPath);
+    const targetById = new Map(TARGETS.map((t) => [t.id, t]));
+    let cursor = 0;
+    for (const seg of segments) {
+      assert.ok(patchedBuf.subarray(cursor, seg.offset).equals(origBuf.subarray(cursor, seg.offset)));
+      assert.equal(
+        patchedBuf.subarray(seg.offset, seg.offset + seg.len).toString('utf8'),
+        targetById.get(seg.id).patched,
+      );
+      cursor = seg.offset + seg.len;
+    }
+    assert.ok(patchedBuf.subarray(cursor).equals(origBuf.subarray(cursor)));
+
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    for (const id of multiIds) {
+      assert.equal(meta.targets[id].offsets.length, 2);
+    }
+
+    // 幂等校验
+    const second = applyLsStepsPatch({ lsPath, metaFile, version: '2.40.0' });
+    assert.equal(second.changed, false);
+    assert.equal(second.status, 'patched');
+
+    // 无损回滚校验
+    const restored = restoreLsStepsPatch({ lsPath, metaFile, version: '2.40.0' });
+    assert.equal(restored.changed, true);
+    assert.equal(restored.status, 'unpatched');
+    assert.equal(sha256(fs.readFileSync(lsPath)), origSha);
+
+    // 部分副本已打补丁（1 个 patched + 1 个 orig）时可补齐也可直接无损回滚
+    const workerTarget = targetById.get('swarm_worker_board_rules');
+    const { buf: halfBuf } = makeSyntheticBinary({
+      repeatTargetIds: ['swarm_coordinator_brief_rule'],
+      overrides: {
+        swarm_worker_board_rules: [workerTarget.patched, workerTarget.orig],
+      },
+    });
+    fs.writeFileSync(lsPath, halfBuf);
+    const halfState = inspectLsStepsState(lsPath, metaFile);
+    assert.equal(halfState.status, 'partial');
+    assert.equal(halfState.items.find((x) => x.id === 'swarm_worker_board_rules').status, 'partial');
+
+    const restoredFromHalf = restoreLsStepsPatch({ lsPath, metaFile, version: '2.40.0' });
+    assert.equal(restoredFromHalf.changed, true);
+    assert.equal(restoredFromHalf.status, 'unpatched');
+    assert.equal(sha256(fs.readFileSync(lsPath)), origSha);
+
+    // 多副本中若有一处上游漂移（anchor 命中但正文变化），必须报 prompt_changed 拒绝写入
+    const driftPath = path.join(dir, 'drift.exe');
+    const { buf: driftBuf } = makeSyntheticBinary({
+      overrides: {
+        swarm_worker_board_rules: [workerTarget.orig, `${workerTarget.anchor}Drifted second copy.`],
+      },
+    });
+    fs.writeFileSync(driftPath, driftBuf);
+    assert.equal(inspectBuffer(driftBuf).status, 'prompt_changed');
+    assert.throws(() => applyLsStepsPatch({ lsPath: driftPath, metaFile }), /已变更/);
+
+    // 多副本中若第二处副本与尾部 ZIP 重叠，必须拒绝写入
+    const zipMultiPath = path.join(dir, 'zip-multi.exe');
+    const { buf: zipMultiBuf } = makeSyntheticBinary({
+      putTargetInZip: 'swarm_worker_board_rules',
+    });
+    fs.writeFileSync(zipMultiPath, zipMultiBuf);
+    assert.equal(inspectBuffer(zipMultiBuf).overlapsWebZip, true);
+    assert.throws(() => applyLsStepsPatch({ lsPath: zipMultiPath, metaFile }), /ZIP 重叠/);
+  });
+});
+
+test('旧版兼容：缺失 optional 变体（模拟 <=2.39.0）时自动跳过、正常替换其余 14 项并无损回滚', () => {
+  withTempWorkspace((dir) => {
+    const lsPath = path.join(dir, 'language_server.exe');
+    const metaFile = path.join(dir, 'language_server.steps-meta.json');
+    const optionalIds = TARGETS.filter((t) => t.optional).map((t) => t.id);
+    assert.equal(optionalIds.length, 2);
+
+    const { buf: origBuf } = makeSyntheticBinary({ omitTargetIds: optionalIds });
+    fs.writeFileSync(lsPath, origBuf);
+    const origSha = sha256(origBuf);
+
+    const before = inspectLsStepsState(lsPath, metaFile);
+    assert.equal(before.status, 'unpatched');
+    assert.equal(before.totalCount, 14);
+    assert.equal(before.matchCount, 14);
+    for (const id of optionalIds) {
+      assert.equal(before.items.find((x) => x.id === id).status, 'optional_absent');
+    }
+
+    const applied = applyLsStepsPatch({ lsPath, metaFile, version: '2.39.0' });
+    assert.equal(applied.changed, true);
+    assert.equal(applied.status, 'patched');
+    assert.equal(applied.patchedCount, 14);
+    assert.equal(applied.totalCount, 14);
+
+    const restored = restoreLsStepsPatch({ lsPath, metaFile, version: '2.39.0' });
+    assert.equal(restored.changed, true);
+    assert.equal(restored.status, 'unpatched');
+    assert.equal(sha256(fs.readFileSync(lsPath)), origSha);
   });
 });

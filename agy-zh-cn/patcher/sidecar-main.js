@@ -54,9 +54,24 @@
     return null;
   }
 
+  function mergeBucket(primary, secondary) {
+    var out = {};
+    var sources = [primary, secondary];
+    for (var si = 0; si < sources.length; si++) {
+      var obj = sources[si];
+      if (!obj || typeof obj !== 'object') continue;
+      for (var k in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, k) && typeof obj[k] === 'string' && obj[k] !== '') {
+          out[k] = obj[k];
+        }
+      }
+    }
+    return out;
+  }
+
   function createShellTranslator(dict) {
     var exact = new Map();
-    var src = (dict && dict.exact) || {};
+    var src = mergeBucket(dict && dict.exact, dict && dict.supplementExact);
     for (var ek in src) {
       if (Object.prototype.hasOwnProperty.call(src, ek) && typeof src[ek] === 'string' && src[ek] !== '') {
         exact.set(ek.trim(), src[ek]);
@@ -67,7 +82,7 @@
     var suf = new Map();
     var gen = [];
     var pats = [];
-    var psrc = (dict && dict.patterns) || {};
+    var psrc = mergeBucket(dict && dict.patterns, dict && dict.supplementPatterns);
     for (var pk in psrc) {
       if (!Object.prototype.hasOwnProperty.call(psrc, pk)) continue;
       var to = psrc[pk];
@@ -76,7 +91,8 @@
       var litText = key.replace(/\{\d+\}/g, '');
       if (!/[A-Za-z]/.test(litText)) continue;
       var litLetters = (litText.match(/[A-Za-z]/g) || []).length;
-      var shortGuard = litLetters <= 6 && litText.indexOf(':') < 0;
+      var litWords = (litText.match(/[A-Za-z]+/g) || []).length;
+      var shortGuard = (litLetters <= 6 || (litWords === 1 && !/[()[\]"{},.:;!?#]/.test(litText))) && litText.indexOf(':') < 0;
       var maxCapWords = litLetters <= 4 ? 4 : 6;
       var parts = key.split(/(\{\d+\})/);
       var re = '^';
@@ -521,6 +537,86 @@
     return null;
   }
 
+  var VALID_NATIVE_I18N = { ask: true, enable: true, decline: true };
+
+  function normalizePrefs(raw) {
+    var src = raw && typeof raw === 'object' ? raw : {};
+    var nativeI18n = typeof src.nativeI18n === 'string' && VALID_NATIVE_I18N[src.nativeI18n]
+      ? src.nativeI18n
+      : 'decline';
+    return { nativeI18n: nativeI18n };
+  }
+
+  function resolvePrefsFile(deps) {
+    var d = deps || {};
+    if (typeof d.prefsFile === 'string' && d.prefsFile) return d.prefsFile;
+    try {
+      var electronMod = d.electron || (typeof require === 'function' ? require('electron') : null);
+      var app = d.app || (electronMod && electronMod.app);
+      if (app && typeof app.getPath === 'function' && typeof require === 'function') {
+        var path = require('path');
+        return path.join(app.getPath('userData'), 'agy-zh-prefs.json');
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function installPrefsIpc(deps) {
+    var d = deps || {};
+    var electronMod = d.electron || null;
+    if (!electronMod && typeof require === 'function') {
+      try { electronMod = require('electron'); } catch (_) {}
+    }
+    var ipcMain = d.ipcMain || (electronMod && electronMod.ipcMain);
+    if (!ipcMain) return false;
+
+    var fsMod = d.fs || (typeof require === 'function' ? require('fs') : null);
+    var pathMod = d.path || (typeof require === 'function' ? require('path') : null);
+    var prefsFile = resolvePrefsFile(d);
+
+    function readPrefs() {
+      try {
+        if (!prefsFile || !fsMod || !fsMod.existsSync(prefsFile)) return normalizePrefs(null);
+        var txt = fsMod.readFileSync(prefsFile, 'utf8');
+        return normalizePrefs(JSON.parse(txt));
+      } catch (_) {
+        return normalizePrefs(null);
+      }
+    }
+
+    function writePrefs(patch) {
+      var cur = readPrefs();
+      var next = normalizePrefs(Object.assign({}, cur, patch && typeof patch === 'object' ? patch : {}));
+      if (prefsFile && fsMod) {
+        try {
+          if (pathMod) fsMod.mkdirSync(pathMod.dirname(prefsFile), { recursive: true });
+          var tmp = prefsFile + '.' + process.pid + '.tmp';
+          fsMod.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+          fsMod.renameSync(tmp, prefsFile);
+        } catch (_) {}
+      }
+      return next;
+    }
+
+    if (typeof ipcMain.removeAllListeners === 'function') {
+      try { ipcMain.removeAllListeners('agy-zh:get-prefs-sync'); } catch (_) {}
+    }
+    if (typeof ipcMain.removeHandler === 'function') {
+      try { ipcMain.removeHandler('agy-zh:set-prefs'); } catch (_) {}
+    }
+    if (typeof ipcMain.on === 'function') {
+      ipcMain.on('agy-zh:get-prefs-sync', function (ev) {
+        if (ev) ev.returnValue = readPrefs();
+      });
+    }
+    if (typeof ipcMain.handle === 'function') {
+      ipcMain.handle('agy-zh:set-prefs', function (_ev, patch) {
+        return writePrefs(patch);
+      });
+    }
+    return true;
+  }
+
   function installSidecarTranslator(deps) {
     var d = deps || {};
     var electronMod = d.electron || null;
@@ -620,6 +716,15 @@
       getTranslator: getTranslator,
     });
 
+    installPrefsIpc({
+      electron: electronMod,
+      app: app,
+      ipcMain: d.ipcMain,
+      prefsFile: d.prefsFile,
+      fs: d.fs,
+      path: d.path,
+    });
+
     return true;
   }
 
@@ -629,6 +734,8 @@
       value: {
         installSidecarTranslator: installSidecarTranslator,
         installNativeShellTranslator: installNativeShellTranslator,
+        installPrefsIpc: installPrefsIpc,
+        normalizePrefs: normalizePrefs,
         extractZhBlock: extractZhBlock,
         extractDictFromBlock: extractDictFromBlock,
         createShellTranslator: createShellTranslator,

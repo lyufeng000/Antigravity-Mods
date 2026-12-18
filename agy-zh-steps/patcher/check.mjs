@@ -10,6 +10,7 @@ const STATUS_LABELS = {
   unpatched: '未注入',
   partial: '部分注入',
   outdated_patch: '旧版补丁待升级',
+  optional_absent: '当前版本不含（跳过）',
   prompt_changed: '上游提示词已变更',
   not_found: '未找到目标描述',
   ambiguous: '匹配位置不唯一',
@@ -34,6 +35,8 @@ try {
     r.statusLabel = STATUS_LABELS[st.status] || st.status;
     r.patchedCount = st.patchedCount;
     r.totalCount = st.totalCount;
+    r.matchCount = st.matchCount;
+    r.patchedMatchCount = st.patchedMatchCount;
     r.overlapsWebZip = st.overlapsWebZip;
     r.hasOverlap = st.hasOverlap;
     r.metaVersion = st.meta?.version ?? null;
@@ -42,10 +45,15 @@ try {
       id: it.id,
       label: it.label,
       kind: it.kind,
+      allowMultiple: it.allowMultiple,
+      optional: it.optional,
       status: it.status,
       statusLabel: STATUS_LABELS[it.status] || it.status,
       offset: it.offset,
       offsetHex: it.offset >= 0 ? `0x${it.offset.toString(16)}` : null,
+      offsets: it.offsets,
+      offsetsHex: it.offsets.map((off) => `0x${off.toString(16)}`),
+      matchCount: it.matchCount,
       byteLength: it.byteLength,
       overlapsWebZip: it.overlapsWebZip,
       currentPreview: it.currentPreview,
@@ -66,11 +74,14 @@ if (args.has('--json')) {
   } else {
     const sizeMb = (r.lsSize / (1024 * 1024)).toFixed(2);
     L.push(`客户端版本：${r.version}    文件大小：${sizeMb} MB (${r.lsSize} bytes)`);
-    L.push(`步骤补丁状态：${r.statusLabel} (${r.status}, ${r.patchedCount}/${r.totalCount})`);
+    L.push(`步骤补丁状态：${r.statusLabel} (${r.status}, ${r.patchedCount}/${r.totalCount}，命中 ${r.matchCount} 处)`);
     L.push(`元信息文件：${r.metaFile}（${r.metaVersion ? `记录版本 ${r.metaVersion}${r.metaMatchesVersion ? '，匹配' : '，不匹配'}` : '无记录'}）`);
     L.push('逐项明细：');
     for (const it of r.items) {
-      L.push(`  - [${it.statusLabel}] ${it.id} (${it.label}) | 偏移 ${it.offsetHex ?? '无'} | ${it.byteLength} 字节`);
+      const offsetStr = it.offsetsHex.length > 1
+        ? `${it.offsetsHex.join(', ')} (${it.offsetsHex.length} 处)`
+        : (it.offsetHex ?? '无');
+      L.push(`  - [${it.statusLabel}] ${it.id} (${it.label}) | 偏移 ${offsetStr} | ${it.byteLength} 字节`);
       if (it.currentPreview) {
         L.push(`    当前二进制片段：${it.currentPreview}`);
       }

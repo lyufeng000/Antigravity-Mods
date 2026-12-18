@@ -15,7 +15,7 @@ export const TEMP_ROOT = fs.existsSync('D:\\Data\\.temp') ? 'D:\\Data\\.temp' : 
 export function appInfo() {
   // 版本号存放在 asar 的 package.json，这里用文本搜索避免依赖 asar 解包
   const buf = fs.readFileSync(ASAR);
-  const m = buf.toString('latin1').match(/"productName":\s*"Antigravity",\s*"version":\s*"([^"]+)"/);
+  const m = buf.toString('latin1').match(/"productName":\s*"Antigravity"[\s\S]{0,200}?"version":\s*"([^"]+)"/);
   return { version: m ? m[1] : 'unknown', asarSize: buf.length };
 }
 

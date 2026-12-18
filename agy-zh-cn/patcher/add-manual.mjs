@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MARKETPLACE_EXACT, MARKETPLACE_LINT_IGNORE } from './marketplace-zh.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const file = path.join(here, '../i18n/zh-CN.json');
 const d = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -235,6 +236,7 @@ const exact = {
   'ONLY for the coordinator of an active /swarm session. What the coordinator writes so the Swarm UI\'s Overview can show the swarm\'s goal, its groups of work and a screenshot timeline; load it before you brief and add the first workers. Outside /swarm, do not load this.': '仅限进行中的 /swarm 会话协调者使用。规定协调者需要写入的内容，以便 Swarm 界面概览页展示任务目标、工作分组与截图时间线；需在派发任务并添加首批成员前加载。非 /swarm 场景请勿加载。',
   'Discover UI plugin panels relevant to the current task and surface a one-click pill in chat to open (toggle) them in the side pane. Use when a running UI plugin\'s panel would help with what the user is doing, or right after the user enables a new UI plugin pane and a shortcut to open it is handy.': '发现与当前任务相关的界面插件面板，并在聊天中展示一键胶囊按钮以便在侧边窗格打开（切换）该面板。当运行中的界面插件面板有助于当前操作，或用户刚启用新的界面插件窗格、需要快捷打开入口时使用。',
   'Produces and verifies spreadsheets (.xlsx), documents (.docx), slide decks (.pptx), and PDFs (.pdf). Use when creating, editing, or filling .xlsx, .docx, .pptx, or .pdf files. Don\'t use for plain Markdown, source code, JSON/CSV/YAML data files, or interactive HTML widgets.': '生成并校验电子表格（.xlsx）、文档（.docx）、演示文稿（.pptx）与 PDF（.pdf）。适用于创建、编辑或填写 .xlsx、.docx、.pptx 或 .pdf 文件；不适用于纯 Markdown、源代码、JSON/CSV/YAML 数据文件或交互式 HTML 微件。',
+  ...MARKETPLACE_EXACT,
 };
 
 const patterns = {
@@ -268,5 +270,6 @@ const put = (bucket, k, v) => {
 for (const [k, v] of Object.entries(exact)) put(d.exact, k, v);
 for (const [k, v] of Object.entries(patterns)) put(d.patterns, k, v);
 d.meta.manualAdditions = [...new Set([...(d.meta.manualAdditions ?? []), ...Object.keys(exact), ...Object.keys(patterns)])];
+d.meta.lintIgnore = [...new Set([...(d.meta.lintIgnore ?? []), ...MARKETPLACE_LINT_IGNORE])];
 fs.writeFileSync(file, JSON.stringify(d, null, 2));
 console.log(`新增 ${added} 条，修改 ${changed} 条`);

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { ASAR, EXE, appInfo } from './lib/app.mjs';
+import { loadOfficialI18nEntries } from './lib/official-i18n.mjs';
 import { loadDep } from './lib/deps.mjs';
 import {
   BACKUP_DIR, WORK_ROOT, MARK_BEGIN, MARK_END, MAIN_MARK_BEGIN, MAIN_MARK_END, PRELOAD, MAIN_JS,
@@ -35,15 +36,60 @@ export const stripMainBlock = (code) => {
   return code.replace(re, '');
 };
 
-export function loadDict(dictFile = DICT_FILE) {
+export function resolveCoveredKeys(dictFile, opts = {}) {
+  if (opts.coveredKeys instanceof Set) return opts.coveredKeys;
+  if (Array.isArray(opts.coveredKeys)) return new Set(opts.coveredKeys);
+  const coveredFile = opts.coveredFile || path.join(path.dirname(dictFile), 'official-covered.json');
+  const shouldSplit = typeof opts.splitOfficial === 'boolean'
+    ? opts.splitOfficial
+    : (path.resolve(dictFile) === path.resolve(defaultDictPath()) || fs.existsSync(coveredFile));
+  if (!shouldSplit) return null;
+
+  try {
+    const official = loadOfficialI18nEntries();
+    if (official && official.coveredKeys && official.coveredKeys.size > 0) {
+      return official.coveredKeys;
+    }
+  } catch { /* 回退到离线 official-covered.json */ }
+
+  if (fs.existsSync(coveredFile)) {
+    try {
+      const arr = JSON.parse(fs.readFileSync(coveredFile, 'utf8'));
+      if (Array.isArray(arr) && arr.length > 0) return new Set(arr);
+    } catch { /* 忽略格式损坏 */ }
+  }
+  return null;
+}
+
+export function loadDict(dictFile = DICT_FILE, opts = {}) {
   if (!fs.existsSync(dictFile)) {
     if (!DRY) throw new Error(`找不到词典：${dictFile}`);
     log(`警告：找不到词典 ${dictFile}，dry-run 使用空词典`);
-    return { meta: {}, exact: {}, patterns: {} };
+    return { meta: {}, exact: {}, patterns: {}, supplementExact: {}, supplementPatterns: {} };
   }
   const d = JSON.parse(fs.readFileSync(dictFile, 'utf8'));
   const keep = (o) => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => typeof v === 'string' && v !== ''));
-  return { meta: d.meta ?? {}, exact: keep(d.exact), patterns: keep(d.patterns) };
+  const allExact = keep(d.exact);
+  const allPatterns = keep(d.patterns);
+  const covered = resolveCoveredKeys(dictFile, opts);
+
+  if (!covered || covered.size === 0) {
+    return { meta: d.meta ?? {}, exact: allExact, patterns: allPatterns, supplementExact: {}, supplementPatterns: {} };
+  }
+
+  const exact = {};
+  const patterns = {};
+  const supplementExact = {};
+  const supplementPatterns = {};
+  for (const [k, v] of Object.entries(allExact)) {
+    if (covered.has(k.trim())) exact[k] = v;
+    else supplementExact[k] = v;
+  }
+  for (const [k, v] of Object.entries(allPatterns)) {
+    if (covered.has(k.trim())) patterns[k] = v;
+    else supplementPatterns[k] = v;
+  }
+  return { meta: d.meta ?? {}, exact, patterns, supplementExact, supplementPatterns };
 }
 
 export function buildBlock(dict, translatorFile = TRANSLATOR) {
@@ -219,7 +265,7 @@ async function main() {
     if (cleanMain.includes(MAIN_MARK_BEGIN) || cleanMain.includes(MAIN_MARK_END)) throw new Error('main.js 中的旧注入块不完整，无法安全剥离');
     fs.writeFileSync(mainFile, cleanMain.replace(/\s*$/, '\n') + buildMainBlock());
     nodeCheck(mainFile);
-    log(`注入完成：exact ${Object.keys(dict.exact).length} 条，patterns ${Object.keys(dict.patterns).length} 条，preload ${fs.statSync(preloadFile).size} 字节，main ${fs.statSync(mainFile).size} 字节`);
+    log(`注入完成：exact ${Object.keys(dict.exact).length}+${Object.keys(dict.supplementExact ?? {}).length} 条，patterns ${Object.keys(dict.patterns).length}+${Object.keys(dict.supplementPatterns ?? {}).length} 条，preload ${fs.statSync(preloadFile).size} 字节，main ${fs.statSync(mainFile).size} 字节`);
 
     // 3. 按原 unpack 规则重新打包
     const origFiles = headerFiles(ASAR);
@@ -250,6 +296,7 @@ async function main() {
       if (!isPatched(ASAR)) throw new Error('替换后未检测到注入块');
       log(`已替换 ${ASAR}`);
     }
+    log('提示：默认使用插件全量汉化，未开启官方中文；如需开启官方内置中文，在客户端内按 Ctrl+Alt+Shift+L 即可随时热切换。');
   } finally {
     if (!DRY) rmWork(work);
   }
