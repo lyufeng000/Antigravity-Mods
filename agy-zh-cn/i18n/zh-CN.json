@@ -1942,7 +1942,12 @@
       "Updated {0} site. No cookies found for {1} in Chrome.",
       "Updated {0} sites. No cookies found for {1} in Chrome.",
       "Include {0} in bundle",
-      "Always allow '{0}'"
+      "Always allow '{0}'",
+      "Carbon that may offload routine steps to Helium. Same Carbon-level quality, fewer tokens used.",
+      "Neon that may offload routine steps to Helium. Same Neon-level quality, fewer tokens used.",
+      "Introducing Gemini Helium",
+      "The next evolution of Gemini models for efficient, fast tasks.",
+      "The precursor to Helium for speed and efficiency"
     ]
   },
   "exact": {
@@ -7773,7 +7778,12 @@
     "Unpairing…": "正在取消配对…",
     "Plugin view unavailable": "插件视图不可用",
     "Couldn't prepare a pairing code. Try again.": "无法准备配对码，请重试。",
-    "Your network blocked voice dictation. Ask your admin to allow HTTP/2 to the voice dictation service and exempt it from TLS inspection.": "你的网络拦截了语音听写。请联系管理员允许向语音听写服务发起 HTTP/2 连接，并将其排除在 TLS 检查之外。"
+    "Your network blocked voice dictation. Ask your admin to allow HTTP/2 to the voice dictation service and exempt it from TLS inspection.": "你的网络拦截了语音听写。请联系管理员允许向语音听写服务发起 HTTP/2 连接，并将其排除在 TLS 检查之外。",
+    "Carbon that may offload routine steps to Helium. Same Carbon-level quality, fewer tokens used.": "可将常规步骤分流给 Helium 处理的 Carbon。保持 Carbon 级水准，消耗更少 Token。",
+    "Neon that may offload routine steps to Helium. Same Neon-level quality, fewer tokens used.": "可将常规步骤分流给 Helium 处理的 Neon。保持 Neon 级水准，消耗更少 Token。",
+    "Introducing Gemini Helium": "推出 Gemini Helium",
+    "The next evolution of Gemini models for efficient, fast tasks.": "面向高效、快速任务的新一代 Gemini 模型。",
+    "The precursor to Helium for speed and efficiency": "兼顾速度与效率的 Helium 前代模型"
   },
   "patterns": {
     "— specify at least one user, team, component, or resource (joined with {0})": "— 至少指定一个用户、团队、组件或资源（以 {0} 连接）",

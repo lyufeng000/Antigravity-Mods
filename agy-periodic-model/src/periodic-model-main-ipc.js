@@ -109,6 +109,14 @@
           updatedAt: null,
           locked: false,
         },
+        'gemini-helium': {
+          inputPerMillion: 0.5,
+          cacheReadPerMillion: 0.05,
+          outputPerMillion: 3.0,
+          source: 'default',
+          updatedAt: null,
+          locked: false,
+        },
         'gemini-flash': {
           inputPerMillion: 0.5,
           cacheReadPerMillion: 0.05,
@@ -240,6 +248,7 @@
     if (
       lower.indexOf('gemini') !== -1
       || lower.indexOf('neon') !== -1
+      || lower.indexOf('helium') !== -1
       || lower.indexOf('hydrogen') !== -1
       || lower.indexOf('carbon') !== -1
       || lower.indexOf('argon') !== -1
@@ -256,6 +265,7 @@
     var lower = modelName.trim().toLowerCase();
     if (!lower) return '';
     if (lower.indexOf('neon') !== -1) return 'gemini-4-neon';
+    if (lower.indexOf('helium') !== -1) return 'gemini-helium';
     if (lower.indexOf('hydrogen') !== -1 || lower.indexOf('flash-worker') !== -1 || lower.indexOf('flash') !== -1) {
       return lower.indexOf('hydrogen') !== -1 || lower.indexOf('flash-worker') !== -1
         ? 'gemini-4-hydrogen'
@@ -273,7 +283,7 @@
     var family = matchModelFamilyKey(modelName);
     if (family === 'gemini-4-neon') return neon;
     if (family && cfg.models && cfg.models[family]) return cfg.models[family];
-    if (family === 'gemini-flash' && cfg.models && cfg.models['gemini-4-hydrogen']) {
+    if ((family === 'gemini-flash' || family === 'gemini-helium') && cfg.models && cfg.models['gemini-4-hydrogen']) {
       return cfg.models['gemini-4-hydrogen'];
     }
     return neon;

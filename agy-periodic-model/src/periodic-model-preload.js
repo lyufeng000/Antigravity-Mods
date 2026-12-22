@@ -56,7 +56,7 @@
     var EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
     var EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
     var EFFORT_RE = /^(.*?)\s*\((low|medium|high|xhigh|max)(?:\s+thinking)?\)\s*$/i;
-    var GEMINI4_RE = /^Gemini\s+4(?:\.\d+)?\s+([A-Za-z]+)(?:\b.*)?$/i;
+    var GEMINI4_RE = /^Gemini(\s+4(?:\.\d+)?)?\s+([A-Za-z]+)(?:\b.*)?$/i;
     var ORCH_RE = /^Orchestrator\s*\(([A-Za-z]+)\)\s*$/i;
 
     // 标准化学元素周期表前 6 周期（1~86 号，含 57-71 镧系占位）
@@ -164,6 +164,7 @@
 
     var ELEMENT_TONE_BY_SYMBOL = {
       H: 'tone-h',
+      He: 'tone-he',
       C: 'tone-c',
       Ne: 'tone-ne',
       Ar: 'tone-ar',
@@ -198,8 +199,9 @@
       if (!baseName) return null;
       var m = GEMINI4_RE.exec(baseName.trim());
       if (!m) return null;
-      var key = m[1].toLowerCase();
-      return ELEMENT_BY_NAME[key] || ELEMENT_BY_SYMBOL[key] || null;
+      var hasV4 = !!m[1];
+      var key = m[2].toLowerCase();
+      return ELEMENT_BY_NAME[key] || (hasV4 ? (ELEMENT_BY_SYMBOL[key] || null) : null);
     }
 
     function matchOrchestratorElement(baseName) {
@@ -1532,6 +1534,8 @@
         /* Google AI Studio 还原色板 */
         '.agy-pm-cell.tone-h, .agy-pm-preview-tile.tone-h { background: #dce8fc; border-color: #3b82f6; color: #1d4ed8; }',
         '.agy-pm-cell.tone-h .agy-pm-cell-num, .agy-pm-preview-tile.tone-h .agy-pm-cell-num { color: #2563eb; }',
+        '.agy-pm-cell.tone-he, .agy-pm-preview-tile.tone-he { background: #cffafe; border-color: #22d3ee; color: #0e7490; }',
+        '.agy-pm-cell.tone-he .agy-pm-cell-num, .agy-pm-preview-tile.tone-he .agy-pm-cell-num { color: #0891b2; }',
         '.agy-pm-cell.tone-c, .agy-pm-preview-tile.tone-c { background: #eadcfb; border-color: #d3b5f7; color: #6b21a8; }',
         '.agy-pm-cell.tone-c .agy-pm-cell-num, .agy-pm-preview-tile.tone-c .agy-pm-cell-num { color: #7e22ce; }',
         '.agy-pm-cell.tone-ne, .agy-pm-preview-tile.tone-ne { background: #d95b38; border-color: #c84c2a; color: #ffffff; }',
@@ -1550,6 +1554,8 @@
         /* 深色主题微调 */
         '[' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-cell.tone-h, [' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-preview-tile.tone-h { background: #1d3659; border-color: #60a5fa; color: #bfdbfe; }',
         '[' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-cell.tone-h .agy-pm-cell-num, [' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-preview-tile.tone-h .agy-pm-cell-num { color: #93c5fd; }',
+        '[' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-cell.tone-he, [' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-preview-tile.tone-he { background: #164e63; border-color: #22d3ee; color: #cffafe; }',
+        '[' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-cell.tone-he .agy-pm-cell-num, [' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-preview-tile.tone-he .agy-pm-cell-num { color: #67e8f9; }',
         '[' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-cell.tone-c, [' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-preview-tile.tone-c { background: #3b2458; border-color: #a855f7; color: #e9d5ff; }',
         '[' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-cell.tone-c .agy-pm-cell-num, [' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-preview-tile.tone-c .agy-pm-cell-num { color: #d8b4fe; }',
         '[' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-cell.tone-ne, [' + INLINE_ATTR + '="1"][data-theme="dark"] .agy-pm-preview-tile.tone-ne { background: #df613e; border-color: #f97316; color: #ffffff; }',

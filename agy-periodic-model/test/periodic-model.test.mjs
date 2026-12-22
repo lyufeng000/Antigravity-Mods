@@ -767,3 +767,92 @@ test('顶栏原版按钮右侧展示平均等效月API费用：$xx（按Neon计�
     dom.window.close();
   }
 });
+
+test('适配新版无 “4” 模型命名（Gemini Neon/Carbon/Helium/Hydrogen/Argon），兼顾旧版命名与防误匹配', () => {
+  const models = [
+    { label: 'Gemini Neon (High)', value: 532, modelId: 'gemini-4-neon-high', tagTitle: 'New' },
+    { label: 'Gemini Neon (XHigh)', value: 535, modelId: 'gemini-4-neon-xhigh', tagTitle: 'New' },
+    { label: 'Gemini Carbon (High)', value: 427, modelId: 'gemini-4-carbon-high', tagTitle: 'New' },
+    { label: 'Gemini Carbon (Medium)', value: 437, modelId: 'gemini-4-carbon-medium', tagTitle: 'New' },
+    { label: 'Gemini Helium (High)', value: 601, modelId: 'gemini-helium-high', tagTitle: 'New' },
+    { label: 'Gemini Helium (XHigh)', value: 602, modelId: 'gemini-helium-xhigh', tagTitle: 'New' },
+    { label: 'Gemini Hydrogen (High)', value: 525, modelId: 'gemini-4-hydrogen-high', tagTitle: 'New' },
+    { label: 'Gemini Argon (Low)', value: 419, modelId: 'gemini-4-argon-low' },
+    { label: 'Orchestrator (Neon)', value: 537, modelId: 'gemini-pro-orchestrator-neon' },
+    { label: 'Orchestrator (Carbon)', value: 667, modelId: 'gemini-pro-orchestrator' },
+    { label: 'Gemini 3.8 Flash (High)', value: 318, modelId: 'gemini-3-8-flash-high' },
+    { label: 'Gemini 3.1 Pro (High)', value: 301, modelId: 'gemini-3-1-pro-high' },
+    { label: 'Gemini In (Medium)', value: 901, modelId: 'gemini-in-medium' },
+    { label: 'Gemini He (Medium)', value: 902, modelId: 'gemini-he-medium' },
+  ];
+  const planners = models.filter((m) => /^Gemini (Neon|Carbon) /.test(m.label));
+  const picked = [];
+  const dom = new JSDOM('<!doctype html><html class="dark"><body></body></html>', {
+    url: 'http://127.0.0.1:51917/',
+    runScripts: 'outside-only',
+  });
+  new vm.Script(fs.readFileSync(PRELOAD_SCRIPT, 'utf8'), { filename: 'periodic-model-preload.js' }).runInContext(dom.getInternalVMContext());
+
+  try {
+    const api = dom.window.__AGY_PERIODIC_MODEL_API__;
+    assert.equal(api.matchGemini4Element('Gemini Neon')?.symbol, 'Ne');
+    assert.equal(api.matchGemini4Element('Gemini Helium')?.symbol, 'He');
+    assert.equal(api.matchGemini4Element('Gemini 4 Neon')?.symbol, 'Ne');
+    assert.equal(api.matchGemini4Element('Gemini 4 Ne')?.symbol, 'Ne');
+    assert.equal(api.matchGemini4Element('Gemini 3.8 Flash'), null);
+    assert.equal(api.matchGemini4Element('Gemini 3.1 Pro'), null);
+    assert.equal(api.matchGemini4Element('Gemini In'), null);
+    assert.equal(api.matchGemini4Element('Gemini He'), null);
+
+    const outerCtrl = {
+      selectedModel: models[0],
+      setSelectedModel: (m) => {
+        picked.push({ label: m.label, value: m.value });
+        outerCtrl.selectedModel = m;
+      },
+      modelOptions: models,
+      modelSorts: [{ name: 'Recommended', groups: [{ groupName: '', options: models }] }],
+      open: true,
+      setIsOpen() {},
+      customModels: [],
+      bestOfNConfig: { isBestOfNEnabled: false },
+      orchestratorPick: { model: 0, select() {} },
+    };
+    const providerValue = {
+      ...outerCtrl,
+      orchestratorPlanners: planners,
+      orchestratorDefaultPlanner: models[1],
+    };
+
+    const doc = dom.window.document;
+    const popover = doc.createElement('div');
+    popover.className = 'agy-overlay';
+    const panel = doc.createElement('div');
+    panel.setAttribute('data-testid', 'model-selector-panel');
+    panel.innerHTML = '<div data-testid="model-selector-header">Model</div><span data-testid="model-selector-orchestrator-model">Gemini Carbon High</span>';
+    popover.appendChild(panel);
+    panel.__reactFiber$test = {
+      memoizedProps: {},
+      return: {
+        memoizedProps: { value: providerValue },
+        return: { memoizedProps: outerCtrl, return: null },
+      },
+    };
+    doc.body.appendChild(popover);
+    api.scanPanels();
+
+    const inline = panel.querySelector('[data-testid="agy-periodic-model-inline"]');
+    for (const sym of ['H', 'He', 'C', 'Ne', 'Ar']) {
+      const cell = inline.querySelector(`[data-testid="agy-pm-element-${sym}"]`);
+      assert.ok(cell, `应渲染并点亮元素 ${sym}`);
+      assert.equal(cell.getAttribute('data-supported'), 'true');
+    }
+    assert.ok(inline.querySelector('[data-testid="agy-pm-element-He"]').classList.contains('tone-he'));
+    assert.equal(inline.querySelector('[data-testid="agy-pm-element-In"]').getAttribute('data-supported'), 'false');
+
+    inline.querySelector('[data-testid="agy-pm-element-He"]').click();
+    assert.deepEqual(picked, [{ label: 'Gemini Helium (High)', value: 601 }]);
+  } finally {
+    dom.window.close();
+  }
+});

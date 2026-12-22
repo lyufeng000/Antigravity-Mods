@@ -104,6 +104,10 @@
           ttftMs: 0,
           lastGenMs: 0,
           lastGenOutput: 0,
+          lastModel: '',
+          lastUiName: '',
+          lastReqModel: '',
+          _modelMap: {},    // modelName -> { count, uiName, reqModel }
           _stepStreams: {}, // stepIdx -> { startMs, lastEst, lastSpeed }
           _turnMap: {},     // stepIdx -> 1
         };
@@ -117,6 +121,18 @@
       for (var i = 0; i < keys.length; i++) {
         var k = keys[i];
         var s = liveByConv[k];
+        var modelsArr = [];
+        var mKeys = Object.keys(s._modelMap || {});
+        for (var mi = 0; mi < mKeys.length; mi++) {
+          var mn = mKeys[mi];
+          var mr = s._modelMap[mn];
+          modelsArr.push({
+            model: mn,
+            count: mr.count || 0,
+            uiName: mr.uiName || '',
+            reqModel: mr.reqModel || '',
+          });
+        }
         out[k] = {
           turns: s.turns,
           steps: s.steps,
@@ -134,6 +150,10 @@
           ttftMs: s.ttftMs,
           lastGenMs: s.lastGenMs,
           lastGenOutput: s.lastGenOutput,
+          lastModel: s.lastModel || '',
+          lastUiName: s.lastUiName || '',
+          lastReqModel: s.lastReqModel || '',
+          models: modelsArr,
         };
       }
       return out;
@@ -183,8 +203,42 @@
     function ingestGeneratorMeta(st, gm, nowMs) {
       if (!gm || typeof gm !== 'object' || !gm.chatModel) return false;
       var cm = gm.chatModel;
+      var changed = false;
+
+      var rawModel = '';
+      if (typeof cm.responseModel === 'string' && cm.responseModel.trim()) rawModel = cm.responseModel.trim();
+      else if (typeof cm.response_model === 'string' && cm.response_model.trim()) rawModel = cm.response_model.trim();
+      else if (typeof cm.responseModelFull === 'string' && cm.responseModelFull.trim()) rawModel = cm.responseModelFull.trim();
+      else if (typeof cm.response_model_full === 'string' && cm.response_model_full.trim()) rawModel = cm.response_model_full.trim();
+
+      var rawUi = '';
+      if (typeof cm.modelDisplayName === 'string' && cm.modelDisplayName.trim()) rawUi = cm.modelDisplayName.trim();
+      else if (typeof cm.model_display_name === 'string' && cm.model_display_name.trim()) rawUi = cm.model_display_name.trim();
+
+      var rawReq = '';
+      if (typeof gm.requestedModel === 'string' && gm.requestedModel.trim()) rawReq = gm.requestedModel.trim();
+      else if (typeof cm.requestedModel === 'string' && cm.requestedModel.trim()) rawReq = cm.requestedModel.trim();
+
+      if (rawModel) {
+        if (!st._modelMap) st._modelMap = {};
+        if (!Object.prototype.hasOwnProperty.call(st._modelMap, rawModel)) {
+          st._modelMap[rawModel] = { count: 1, uiName: rawUi, reqModel: rawReq };
+          changed = true;
+        } else {
+          var mr = st._modelMap[rawModel];
+          if (rawUi && mr.uiName !== rawUi) { mr.uiName = rawUi; changed = true; }
+          if (rawReq && mr.reqModel !== rawReq) { mr.reqModel = rawReq; changed = true; }
+        }
+        if (st.lastModel !== rawModel || (rawUi && st.lastUiName !== rawUi) || (rawReq && st.lastReqModel !== rawReq)) {
+          st.lastModel = rawModel;
+          if (rawUi) st.lastUiName = rawUi;
+          if (rawReq) st.lastReqModel = rawReq;
+          changed = true;
+        }
+      }
+
       var usage = cm.usage;
-      if (!usage || typeof usage !== 'object') return false;
+      if (!usage || typeof usage !== 'object') return changed;
 
       var outTok = toNum(usage.outputTokens);
       var durMs = durationToMs(cm.streamingDuration);
@@ -204,9 +258,9 @@
         st.lastGenOutput = outTok;
         if (ttftMs > 0) st.ttftMs = Math.round(ttftMs);
         st.isStreaming = false;
-        return true;
+        changed = true;
       }
-      return false;
+      return changed;
     }
 
     function isoDiffMs(startIso, endIso) {
@@ -639,10 +693,170 @@
 
   var displayMode = readSavedMode();
   var diskStats = null;
+  var diskModelsByConv = {}; // cascadeId -> modelInfo from conversations/<id>.db
+  var requestedModelConvs = {}; // cascadeId -> true (avoid repeated IPC on unchanged render)
   var liveConversations = {};
   var activeAnchorBar = null;
   var hidePopoverTimer = null;
   var copiedUntil = 0;
+
+  function stripEffortSuffix(id) {
+    return String(id || '').trim().toLowerCase().replace(/(?:[-:])(?:low|medium|high|xhigh)$/i, '');
+  }
+
+  function normalizeDisplayNameToSlug(uiName) {
+    var s = String(uiName || '').trim().toLowerCase();
+    if (!s) return '';
+    s = s.replace(/\s*\([^)]*\)\s*$/g, '');
+    s = s.replace(/\./g, '-').replace(/[\s_]+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
+    return s;
+  }
+
+  function stripGeminiGen(slug) {
+    return String(slug || '').replace(/^gemini-\d+(?:-\d+)?-/, 'gemini-');
+  }
+
+  function isAllowlistedRoute(actualLower) {
+    if (/^gemini-pro-orchestrator(?:$|-)/.test(actualLower)) return true;
+    if (actualLower === 'gemini-flash-worker-agy') return true;
+    if (/-tiered(?:-(?:low|medium|high|xhigh))?$/.test(actualLower)) return true;
+    return false;
+  }
+
+  function classifyModelVariant(actualModel, uiName, reqModel) {
+    var actual = String(actualModel || '').trim().toLowerCase();
+    if (!actual) return { isVariant: false, baseModel: '' };
+    if (isAllowlistedRoute(actual)) return { isVariant: false, baseModel: actual };
+
+    var actualNoEff = stripEffortSuffix(actual);
+    var actualNorm = actualNoEff.replace(/\./g, '-');
+
+    var req = String(reqModel || '').trim().toLowerCase();
+    if (req) {
+      var reqNoEff = stripEffortSuffix(req);
+      var reqNorm = reqNoEff.replace(/\./g, '-');
+      if (actual === req || actualNoEff === reqNoEff || actualNorm === reqNorm) {
+        return { isVariant: false, baseModel: reqNoEff };
+      }
+      if (actualNorm.indexOf(reqNorm + '-') === 0) {
+        return { isVariant: true, baseModel: reqNoEff };
+      }
+    }
+
+    var uiSlug = normalizeDisplayNameToSlug(uiName);
+    if (uiSlug) {
+      if (actualNorm === uiSlug || stripGeminiGen(actualNorm) === stripGeminiGen(uiSlug)) {
+        return { isVariant: false, baseModel: uiSlug };
+      }
+      if (actualNorm.indexOf(uiSlug + '-') === 0 || stripGeminiGen(actualNorm).indexOf(stripGeminiGen(uiSlug) + '-') === 0) {
+        return { isVariant: true, baseModel: uiSlug };
+      }
+    }
+
+    if (!req && !uiSlug && /^gemini-\d+(?:\.\d+)?-[a-z0-9]+-[a-z0-9]$/.test(actualNoEff)) {
+      return { isVariant: true, baseModel: actualNoEff.replace(/-[a-z0-9]$/, '') };
+    }
+    return { isVariant: false, baseModel: actualNoEff };
+  }
+
+  function absorbDiskSnapshot(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    diskStats = snap;
+    if (snap.activeModels && typeof snap.activeModels === 'object') {
+      var keys = Object.keys(snap.activeModels);
+      for (var i = 0; i < keys.length; i++) {
+        var cid = keys[i];
+        if (snap.activeModels[cid]) diskModelsByConv[cid] = snap.activeModels[cid];
+      }
+    }
+  }
+
+  function mergeModelInfo(cascadeId, liveSess) {
+    var diskInfo = (cascadeId && Object.prototype.hasOwnProperty.call(diskModelsByConv, cascadeId))
+      ? diskModelsByConv[cascadeId]
+      : null;
+    var hasDisk = Boolean(diskInfo && diskInfo.lastModel);
+    var hasLive = Boolean(liveSess && (liveSess.lastModel || (Array.isArray(liveSess.models) && liveSess.models.length > 0)));
+    if (!hasDisk && !hasLive) {
+      return {
+        lastModel: '',
+        lastUiName: '',
+        lastReqModel: '',
+        lastIsVariant: false,
+        variants: [],
+        modelEntries: [],
+        modelSource: '',
+      };
+    }
+
+    var byModel = {};
+    var order = [];
+    var variants = [];
+    var variantSeen = {};
+
+    function addEntry(raw, fromLive) {
+      if (!raw || !raw.model) return;
+      var m = String(raw.model).trim();
+      if (!m) return;
+      var uiName = raw.uiName || '';
+      var reqModel = raw.reqModel || '';
+      var cls = classifyModelVariant(m, uiName, reqModel);
+      var isVar = Boolean(raw.isVariant || cls.isVariant);
+      if (!Object.prototype.hasOwnProperty.call(byModel, m)) {
+        byModel[m] = {
+          model: m,
+          count: fromLive ? (raw.count || 1) : (raw.count || 0),
+          isVariant: isVar,
+          baseModel: raw.baseModel || cls.baseModel || '',
+          uiName: uiName,
+          reqModel: reqModel,
+        };
+        order.push(m);
+      } else {
+        var rec = byModel[m];
+        if (!fromLive && raw.count > rec.count) rec.count = raw.count;
+        if (uiName) rec.uiName = uiName;
+        if (reqModel) rec.reqModel = reqModel;
+        if (isVar) rec.isVariant = true;
+        if (!rec.baseModel && (raw.baseModel || cls.baseModel)) rec.baseModel = raw.baseModel || cls.baseModel;
+      }
+      if (byModel[m].isVariant && !Object.prototype.hasOwnProperty.call(variantSeen, m)) {
+        variantSeen[m] = true;
+        variants.push(m);
+      }
+    }
+
+    if (hasDisk && Array.isArray(diskInfo.models)) {
+      for (var i = 0; i < diskInfo.models.length; i++) addEntry(diskInfo.models[i], false);
+    }
+    if (hasLive && Array.isArray(liveSess.models)) {
+      for (var j = 0; j < liveSess.models.length; j++) addEntry(liveSess.models[j], true);
+    }
+    if (hasLive && liveSess.lastModel) {
+      addEntry({
+        model: liveSess.lastModel,
+        count: 1,
+        uiName: liveSess.lastUiName || '',
+        reqModel: liveSess.lastReqModel || '',
+      }, true);
+    }
+
+    var lastModel = (hasLive && liveSess.lastModel) ? liveSess.lastModel : (hasDisk ? diskInfo.lastModel : '');
+    var lastRec = (lastModel && Object.prototype.hasOwnProperty.call(byModel, lastModel)) ? byModel[lastModel] : null;
+    var entries = [];
+    for (var k = 0; k < order.length; k++) entries.push(byModel[order[k]]);
+
+    var source = hasDisk && hasLive ? '实时 + DB' : (hasDisk ? 'DB 校验' : '实时流');
+    return {
+      lastModel: lastModel,
+      lastUiName: lastRec ? lastRec.uiName : '',
+      lastReqModel: lastRec ? lastRec.reqModel : '',
+      lastIsVariant: lastRec ? lastRec.isVariant : false,
+      variants: variants,
+      modelEntries: entries,
+      modelSource: source,
+    };
+  }
 
   function readLiveBridge() {
     try {
@@ -663,7 +877,8 @@
       ? liveConversations[cascadeId]
       : null;
 
-    if (!diskSess && !liveSess) return null;
+    var mInfo = mergeModelInfo(cascadeId, liveSess);
+    if (!diskSess && !liveSess && !mInfo.lastModel) return null;
 
     var dIn = diskSess ? (diskSess.input || 0) : 0;
     var dCache = diskSess ? (diskSess.cacheRead || 0) : 0;
@@ -707,6 +922,13 @@
       ttftMs: liveSess ? (liveSess.ttftMs || 0) : 0,
       lastGenMs: liveSess ? (liveSess.lastGenMs || 0) : 0,
       lastGenOutput: liveSess ? (liveSess.lastGenOutput || 0) : 0,
+      lastModel: mInfo.lastModel,
+      lastUiName: mInfo.lastUiName,
+      lastReqModel: mInfo.lastReqModel,
+      lastIsVariant: mInfo.lastIsVariant,
+      variants: mInfo.variants,
+      modelEntries: mInfo.modelEntries,
+      modelSource: mInfo.modelSource,
     };
   }
 
@@ -743,6 +965,11 @@
       '.agy-tm-green{color:#22c55e;font-weight:600;}',
       '.agy-tm-warn{color:#eab308;font-weight:600;}',
       '.agy-tm-danger{color:#ef4444;font-weight:600;}',
+      '.agy-tm-badge{display:inline-flex;align-items:center;gap:4px;padding:0 6px;border-radius:9999px;font-size:10.5px;line-height:1.45;font-weight:500;white-space:nowrap;border:1px solid color-mix(in srgb,currentColor 22%,transparent);background:color-mix(in srgb,currentColor 6%,transparent);color:var(--foreground,inherit);}',
+      '.agy-tm-badge-var{border-color:rgba(234,179,8,0.5);background:rgba(234,179,8,0.14);color:#d97706;font-weight:600;}',
+      '.agy-tm-model-list{display:flex;flex-direction:column;gap:3px;}',
+      '.agy-tm-model-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 6px;border-radius:6px;background:color-mix(in srgb,currentColor 6%,transparent);font-size:11px;}',
+      '.agy-tm-model-name{display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.agy-tm-ring{width:13px;height:13px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}',
       '#' + POPOVER_ID + '{',
       '  position:fixed;z-index:2147483000;width:320px;',
@@ -795,11 +1022,16 @@
     var costStr = view ? formatCost(view.costUsd) : '';
     var cacheRate = view ? view.cacheRate : 0;
     var ctxPct = view ? view.contextPct : 0;
+    var lastModel = (view && view.lastModel) || '';
+    var lastIsVariant = Boolean(view && view.lastIsVariant);
+    var variants = (view && Array.isArray(view.variants)) ? view.variants : [];
+    var variantsKey = variants.join(',');
 
     var sig = [
       displayMode, cascadeId, turns, steps, speedStr,
       view && view.isStreaming ? 1 : 0, totalIn, totalOut,
       costStr, cacheRate, ctxPct, today.total,
+      lastModel, lastIsVariant ? 1 : 0, variantsKey,
     ].join('|');
 
     if (bar.getAttribute('data-render-sig') === sig) return;
@@ -811,6 +1043,23 @@
     leftGrp.className = 'agy-tm-group';
     var rightGrp = doc.createElement('div');
     rightGrp.className = 'agy-tm-group-r';
+
+    function appendModelBadges() {
+      if (lastModel && !lastIsVariant) {
+        var normBadge = doc.createElement('span');
+        normBadge.className = 'agy-tm-item agy-tm-badge';
+        normBadge.textContent = lastModel;
+        normBadge.title = '实际响应模型: ' + lastModel + (view && view.lastUiName ? ('\n界面模型: ' + view.lastUiName) : '');
+        leftGrp.appendChild(normBadge);
+      }
+      if (variants.length > 0) {
+        var varBadge = doc.createElement('span');
+        varBadge.className = 'agy-tm-item agy-tm-badge agy-tm-badge-var';
+        varBadge.textContent = '变体: ' + variants.join(', ');
+        varBadge.title = '检测到路由灰度/变体: ' + variants.join(', ');
+        leftGrp.appendChild(varBadge);
+      }
+    }
 
     if (displayMode === 'compact') {
       var speedItemC = doc.createElement('span');
@@ -826,6 +1075,7 @@
       spdTxtC.textContent = speedStr;
       speedItemC.appendChild(spdTxtC);
       leftGrp.appendChild(speedItemC);
+      appendModelBadges();
 
       addTextItem(doc, rightGrp, '今日 ' + formatCompact(today.total));
     } else {
@@ -844,6 +1094,7 @@
       spdTxt.textContent = speedStr;
       speedItem.appendChild(spdTxt);
       leftGrp.appendChild(speedItem);
+      appendModelBadges();
 
       addTextItem(doc, leftGrp, '↑ ' + formatExact(totalIn) + ' tok');
       addTextItem(doc, leftGrp, '↓ ' + formatExact(totalOut) + ' tok');
@@ -908,6 +1159,9 @@
         + ', 输出 ' + formatExact(view.output)
         + ', 上下文 ' + view.contextPct + '%'
       );
+      if (view.lastModel) {
+        lines.push('实际响应模型: ' + view.lastModel + (view.variants && view.variants.length > 0 ? (' | 灰度/变体: ' + view.variants.join(', ')) : ''));
+      }
     }
     lines.push('今日全量: ' + formatExact(today.total) + ' (输入 ' + formatExact(today.input) + ', 缓存 ' + formatExact(today.cacheRead) + ', 输出 ' + formatExact(today.output) + ', ' + today.conversations + ' 个对话)');
     lines.push('本周全量: ' + formatExact(week.total) + ' (输入 ' + formatExact(week.input) + ', 缓存 ' + formatExact(week.cacheRead) + ', 输出 ' + formatExact(week.output) + ', ' + week.conversations + ' 个对话)');
@@ -1104,6 +1358,50 @@
       pop.appendChild(ctxRow);
     }
 
+    if (view && Array.isArray(view.modelEntries) && view.modelEntries.length > 0) {
+      var mSec = doc.createElement('div');
+      mSec.className = 'agy-tm-sec';
+      var mHd = doc.createElement('div');
+      mHd.className = 'agy-tm-sec-hd';
+      var mTitle = doc.createElement('span');
+      mTitle.className = 'agy-tm-sec-name';
+      mTitle.textContent = '实际响应模型';
+      var mSrc = doc.createElement('span');
+      mSrc.className = 'agy-tm-cell-k';
+      mSrc.textContent = view.modelSource || '';
+      mHd.appendChild(mTitle);
+      mHd.appendChild(mSrc);
+      mSec.appendChild(mHd);
+
+      var mList = doc.createElement('div');
+      mList.className = 'agy-tm-model-list';
+      for (var mi = 0; mi < view.modelEntries.length; mi++) {
+        var me = view.modelEntries[mi];
+        var mRow = doc.createElement('div');
+        mRow.className = 'agy-tm-model-row';
+        var mNameWrap = doc.createElement('span');
+        mNameWrap.className = 'agy-tm-model-name';
+        var mTxt = doc.createElement('span');
+        mTxt.textContent = me.model;
+        if (me.isVariant) mTxt.className = 'agy-tm-warn';
+        mNameWrap.appendChild(mTxt);
+        if (me.isVariant) {
+          var vTag = doc.createElement('span');
+          vTag.className = 'agy-tm-badge agy-tm-badge-var';
+          vTag.textContent = '灰度/变体';
+          mNameWrap.appendChild(vTag);
+        }
+        var mCnt = doc.createElement('span');
+        mCnt.className = 'agy-tm-cell-k';
+        mCnt.textContent = (me.count > 0 ? me.count : 1) + ' 次';
+        mRow.appendChild(mNameWrap);
+        mRow.appendChild(mCnt);
+        mList.appendChild(mRow);
+      }
+      mSec.appendChild(mList);
+      pop.appendChild(mSec);
+    }
+
     pop.appendChild(makeBucketSection(
       doc,
       '今日全量（含子代理）',
@@ -1214,6 +1512,10 @@
       }
 
       var cid = box.getAttribute(CASCADE_ATTR) || '';
+      if (cid && !Object.prototype.hasOwnProperty.call(requestedModelConvs, cid)) {
+        requestedModelConvs[cid] = true;
+        requestRefresh(cid);
+      }
       var view = mergeConversationView(cid);
       buildBarNodes(bar, view, cid);
     }
@@ -1244,7 +1546,7 @@
     if (!ipc || typeof ipc.invoke !== 'function') return;
     ipc.invoke(CH_GET_ASYNC, { cascadeId: cascadeId || '' }).then(function (snap) {
       if (snap && typeof snap === 'object') {
-        diskStats = snap;
+        absorbDiskSnapshot(snap);
         renderAll();
       }
     }).catch(function () {});
@@ -1255,7 +1557,7 @@
     if (ipc && typeof ipc.sendSync === 'function') {
       try {
         var syncSnap = ipc.sendSync(CH_GET_SYNC, { cascadeId: '' });
-        if (syncSnap && typeof syncSnap === 'object') diskStats = syncSnap;
+        if (syncSnap && typeof syncSnap === 'object') absorbDiskSnapshot(syncSnap);
       } catch (_) {}
     }
     requestRefresh('');
@@ -1264,7 +1566,7 @@
   if (ipc && typeof ipc.on === 'function') {
     ipc.on(CH_UPDATED, function (_event, snap) {
       if (snap && typeof snap === 'object') {
-        diskStats = snap;
+        absorbDiskSnapshot(snap);
         renderAll();
       }
     });
@@ -1295,10 +1597,11 @@
     formatCompact: formatCompact,
     formatExact: formatExact,
     formatSpeed: formatSpeed,
+    classifyModelVariant: classifyModelVariant,
     installMainWorldTelemetry: installMainWorldTelemetry,
     mountAndRender: mountAndRender,
     setDiskStats: function (snap) {
-      diskStats = snap;
+      absorbDiskSnapshot(snap);
       mountAndRender();
     },
     getMode: function () { return displayMode; },

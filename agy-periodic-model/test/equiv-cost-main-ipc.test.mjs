@@ -333,3 +333,35 @@ test('中途首次接入但本机已有本周期 transcript 时，首次打开 A
   const r2 = s2.reportQuota({ email: 'mid@example.com', remainingFraction: 0.8560, resetTimeMs: resetMs + 60_000, ts: open2Ts });
   assert.equal(r2.totalRecords, 2, '第二次打开 Agy 应完成第 2 次计算记录');
 });
+
+test('gemini-helium 默认单价与 Hydrogen 一致，缺失配置回退 Hydrogen 且实时更新独立保存', () => {
+  const { brainDir, storeFile } = makeSandbox(test, 'helium-pricing');
+  assert.equal(api.isGeminiQuotaModel('gemini-helium-xhigh'), true);
+  assert.equal(api.isGeminiQuotaModel('helium'), true);
+
+  const defCfg = api.cloneDefaultPricing();
+  assert.deepEqual(
+    api.resolveModelPricing('gemini-helium-xhigh', defCfg),
+    defCfg.models['gemini-4-hydrogen'],
+  );
+
+  // 若旧配置文件不含 gemini-helium，应回退到 gemini-4-hydrogen 而非 neon
+  const legacyCfg = api.cloneDefaultPricing();
+  delete legacyCfg.models['gemini-helium'];
+  legacyCfg.models['gemini-4-hydrogen'].outputPerMillion = 3.5;
+  assert.equal(api.resolveModelPricing('gemini-helium-high', legacyCfg).outputPerMillion, 3.5);
+
+  const s = api.createEquivCostStore({ storeFile, brainDir, launchId: 'he-1' });
+  s.reportPricing([{
+    modelName: 'gemini-helium-high',
+    inputPricePerMillionTokens: 0.6,
+    cacheReadPricePerMillionTokens: 0.06,
+    outputPricePerMillionTokens: 3.2,
+    isEstimated: false,
+  }]);
+  const disk = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+  assert.equal(disk.pricing.models['gemini-helium'].inputPerMillion, 0.6);
+  assert.equal(disk.pricing.models['gemini-helium'].outputPerMillion, 3.2);
+  assert.equal(disk.pricing.models['gemini-4-hydrogen'].inputPerMillion, 0.5);
+  assert.equal(disk.pricing.neon.inputPerMillion, 2);
+});

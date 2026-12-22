@@ -30,11 +30,16 @@ const exact = {
   'Limited time': '限时',
   'Carbon that may offload routine steps to Hydrogen. Same Carbon-level quality, fewer tokens used.': '可将常规步骤分流给 Hydrogen 处理的 Carbon。保持 Carbon 级水准，消耗更少 Token。',
   'Argon that may offload routine steps to Hydrogen. Same Argon-level quality, fewer tokens used.': '可将常规步骤分流给 Hydrogen 处理的 Argon。保持 Argon 级水准，消耗更少 Token。',
+  'Carbon that may offload routine steps to Helium. Same Carbon-level quality, fewer tokens used.': '可将常规步骤分流给 Helium 处理的 Carbon。保持 Carbon 级水准，消耗更少 Token。',
+  'Neon that may offload routine steps to Helium. Same Neon-level quality, fewer tokens used.': '可将常规步骤分流给 Helium 处理的 Neon。保持 Neon 级水准，消耗更少 Token。',
   'GPT-OSS will be removed from Antigravity on November 18, 2026.': 'GPT-OSS 将于 2026 年 11 月 18 日从 Antigravity 中移除。',
   'Introducing Gemini 4 Carbon': '推出 Gemini 4 Carbon',
   'Our most advanced model yet!': '迄今最先进的模型！',
   'Introducing Gemini 4 Hydrogen': '推出 Gemini 4 Hydrogen',
   'Our daily driver for rapid coding and dependable agentic execution!': '兼顾快速编程与可靠 Agent 执行的日常主力模型！',
+  'Introducing Gemini Helium': '推出 Gemini Helium',
+  'The next evolution of Gemini models for efficient, fast tasks.': '面向高效、快速任务的新一代 Gemini 模型。',
+  'The precursor to Helium for speed and efficiency': '兼顾速度与效率的 Helium 前代模型',
 
   // 应用更新状态
   'Update Available': '有可用更新',

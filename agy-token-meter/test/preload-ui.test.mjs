@@ -261,3 +261,87 @@ test('输入框下方挂载状态栏、旁路 LS 流式更新 tok/s 与 BigInt �
     cleanup();
   }
 });
+
+test('常规模型徽标与灰度变体徽标展示、详情清单与极简模式保留变体', async () => {
+  const { window, api, box, getCopied, cleanup } = createHarness();
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    const bar = box.querySelector(`[${api.BAR_ATTR}="1"]`);
+
+    // 1) 通过 DB activeModels 注入常规模型：显示常规模型徽标
+    api.setDiskStats({
+      updatedAtMs: 1700000000000,
+      dayKey: '2026-12-19',
+      today: { input: 100, cacheRead: 200, output: 50, total: 350, steps: 2, conversations: 1 },
+      week: { input: 100, cacheRead: 200, output: 50, total: 350, steps: 2, conversations: 1 },
+      sessions: { 'conv-live-1': { input: 100, cacheRead: 200, output: 50, total: 350, steps: 2, turns: 1, lastContext: 300 } },
+      activeModels: {
+        'conv-live-1': {
+          source: 'db',
+          lastModel: 'gemini-4-neon',
+          lastUiName: 'Gemini 4 Neon (High)',
+          lastReqModel: 'gemini-4-neon-high',
+          lastIsVariant: false,
+          variants: [],
+          models: [{ model: 'gemini-4-neon', count: 2, isVariant: false, uiName: 'Gemini 4 Neon (High)', reqModel: 'gemini-4-neon-high' }],
+        },
+      },
+    });
+    assert.match(bar.textContent, /gemini-4-neon/);
+    assert.doesNotMatch(bar.textContent, /变体:/);
+
+    // 2) 实时流推送命中灰度变体 gemini-4-neon-b：列出变体并保留在极简模式下
+    const decorated = window.__JETSKI_LS_CLIENT_DECORATOR__({
+      streamAgentStateUpdates() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield {
+              update: {
+                mainTrajectoryUpdate: {
+                  generatorMetadatasUpdate: {
+                    generatorMetadatas: [
+                      {
+                        chatModel: {
+                          responseModel: 'gemini-4-neon-b',
+                          modelDisplayName: 'Gemini 4 Neon (High)',
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            };
+          },
+        };
+      },
+      async getCascadeTrajectory() { return { trajectory: { steps: [], generatorMetadata: [] } }; },
+    });
+    for await (const _msg of decorated.streamAgentStateUpdates({ conversationId: 'conv-live-1' })) {}
+    await new Promise((r) => setTimeout(r, 150));
+
+    assert.match(bar.textContent, /变体: gemini-4-neon-b/);
+    // 最新响应已是变体时不重复显示普通徽标
+    const badges = Array.from(bar.querySelectorAll('.agy-tm-badge')).map((el) => el.textContent);
+    assert.deepEqual(badges, ['变体: gemini-4-neon-b']);
+
+    // 极简模式仍保留变体徽标
+    api.setMode('compact');
+    assert.match(bar.textContent, /变体: gemini-4-neon-b/);
+
+    // 单击弹窗列出模型与灰度标签，并写入复制摘要
+    bar.click();
+    await new Promise((r) => setTimeout(r, 230));
+    const pop = window.document.getElementById(api.POPOVER_ID);
+    assert.ok(pop);
+    assert.match(pop.textContent, /实际响应模型/);
+    assert.match(pop.textContent, /gemini-4-neon-b/);
+    assert.match(pop.textContent, /灰度\/变体/);
+    assert.match(pop.textContent, /实时 \+ DB/);
+
+    const copyBtn = Array.from(pop.querySelectorAll('button')).find((b) => b.textContent === '复制');
+    copyBtn.click();
+    assert.match(getCopied(), /实际响应模型: gemini-4-neon-b \| 灰度\/变体: gemini-4-neon-b/);
+  } finally {
+    cleanup();
+  }
+});
