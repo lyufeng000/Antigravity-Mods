@@ -2,6 +2,7 @@
 setlocal
 chcp 65001 >nul
 title Antigravity Mods TUI
+rem zh-cn 插件汉化已弃用：TUI 默认不勾选，推荐在客户端内按 Ctrl+Alt+Shift+L 开启官方中文。
 
 if exist "%~dp0tui-installer.mjs" (
     cd /d "%~dp0"

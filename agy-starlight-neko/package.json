@@ -1,0 +1,15 @@
+{
+  "name": "agy-starlight-neko",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Antigravity 星喵（Starlight Neko）深空曜石黑主题与输入框动态 Q 版挂件联动补丁",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node patcher/check.mjs",
+    "patch": "node patcher/patch.mjs",
+    "dry": "node patcher/patch.mjs --dry-run",
+    "restore": "node patcher/restore.mjs",
+    "install-theme": "node scripts/install-theme.mjs"
+  }
+}

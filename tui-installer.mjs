@@ -18,11 +18,12 @@ import {
 export const PLUGINS = [
   {
     id: 'zh-cn',
-    name: '全量简体中文界面',
+    name: '简体中文界面（已弃用）',
     target: 'app.asar',
     needsRestart: true,
-    summary: '主界面、设置与侧边栏全量汉化',
-    detail: '将主界面、设置面板、菜单及 Swarm 侧边面板切换为简体中文。',
+    deprecated: true,
+    summary: '已弃用，推荐官方中文 Ctrl+Alt+Shift+L',
+    detail: '已弃用且不再维护：官方已内置简体中文。仍可手动勾选，开启官方中文后仅做补漏。',
   },
   {
     id: 'weekly-quota',
@@ -63,6 +64,14 @@ export const PLUGINS = [
     needsRestart: true,
     summary: '修复通知点击跳转对应窗口',
     detail: '点击 Windows 系统通知时，直接跳转并激活对应的 Antigravity 窗口。',
+  },
+  {
+    id: 'starlight-neko',
+    name: '星喵主题与输入框挂件',
+    target: 'app.asar + 主题',
+    needsRestart: true,
+    summary: '曜石黑深空星空主题 + 动态趴框哈基米',
+    detail: '同步安装 Starlight Neko 曜石黑星空原生主题，并在输入框右上角挂载实时跟随的 Q 版哈基米（换行贴图永不遮挡、100% 凝实）。',
   },
   {
     id: 'zh-title',
@@ -259,7 +268,7 @@ export function createInitialState(compat = runAutoCompatCheck({ preview: false 
   // 首次安装（本机尚未装过任何插件）默认预勾选全部兼容项，方便直接回车一键启用
   const selected =
     !notFound && installed.size === 0
-      ? new Set(PLUGINS.filter((p) => !incompatible.has(p.id)).map((p) => p.id))
+      ? new Set(PLUGINS.filter((p) => !incompatible.has(p.id) && !p.deprecated).map((p) => p.id))
       : new Set(installed);
 
   return {
@@ -310,7 +319,10 @@ export function buildCommandPreview(state) {
     cmds.push('node repatch-all.mjs restore --dry-only');
     cmds.push('node repatch-all.mjs restore');
   } else {
-    const filterFlag = selectedIds.length === PLUGINS.length ? '' : ` --only ${selectedIds.join(',')}`;
+    // 不带筛选参数的全量命令不含已弃用项，因此只有恰好等于默认集合时才省略 --only
+    const defaultIds = PLUGINS.filter((p) => !p.deprecated).map((p) => p.id);
+    const isDefaultSet = selectedIds.length === defaultIds.length && defaultIds.every((id) => selectedIds.includes(id));
+    const filterFlag = isDefaultSet ? '' : ` --only ${selectedIds.join(',')}`;
     cmds.push(`node repatch-all.mjs patch${filterFlag} --dry-only`);
     cmds.push(`node repatch-all.mjs patch${filterFlag}`);
   }

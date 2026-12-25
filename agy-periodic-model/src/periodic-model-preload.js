@@ -268,6 +268,8 @@
       allBuckets: [],  // 全部可用窗口额度，用于顶部 4 饼图展示
       geminiWeeklyRaw: null, // { remainingFraction, resetTimeMs, bucketId, disabled, ts }
       version: 0,
+      updatedAt: 0,    // 当前数据对应的原生响应时间（含跨窗口快照）
+      accountTag: '',  // 当前数据所属账号的邮箱哈希（不落盘明文邮箱）
     };
 
     var equivCostStore = {
@@ -541,6 +543,108 @@
       return true;
     }
 
+    // 跨窗口额度快照（0 主动请求）：任一窗口旁听到原生响应后写入 localStorage，
+    // 其余窗口经 storage 事件即时同步；新窗口启动时先用快照填充，避免长时间显示占位符。
+    var QUOTA_SNAPSHOT_KEY = '__agy_pm_quota_snapshot_v1__';
+    var QUOTA_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+    function hashAccount(email) {
+      var s = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      if (!s) return '';
+      var h = 0x811c9dc5;
+      for (var i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      return h.toString(16);
+    }
+
+    function clearWeeklyQuotaStore() {
+      weeklyQuotaStore.byModelBase = {};
+      weeklyQuotaStore.byFamily = {};
+      weeklyQuotaStore.allBuckets = [];
+      weeklyQuotaStore.geminiWeeklyRaw = null;
+      weeklyQuotaStore.updatedAt = 0;
+      weeklyQuotaStore.accountTag = '';
+      weeklyQuotaStore.version += 1;
+    }
+
+    function persistQuotaSnapshot() {
+      try {
+        if (!w.localStorage) return;
+        w.localStorage.setItem(QUOTA_SNAPSHOT_KEY, JSON.stringify({
+          v: 1,
+          ts: weeklyQuotaStore.updatedAt,
+          account: weeklyQuotaStore.accountTag,
+          byModelBase: weeklyQuotaStore.byModelBase,
+          byFamily: weeklyQuotaStore.byFamily,
+          allBuckets: weeklyQuotaStore.allBuckets,
+          geminiWeeklyRaw: weeklyQuotaStore.geminiWeeklyRaw,
+        }));
+      } catch (_) {}
+    }
+
+    function removeQuotaSnapshot() {
+      try {
+        if (w.localStorage) w.localStorage.removeItem(QUOTA_SNAPSHOT_KEY);
+      } catch (_) {}
+    }
+
+    // 旁听到本窗口原生响应并解析成功后调用：记录时间并广播给其余窗口
+    function markLiveQuotaIngested() {
+      weeklyQuotaStore.updatedAt = Date.now();
+      weeklyQuotaStore.accountTag = hashAccount(equivUpState.user && equivUpState.user.email);
+      persistQuotaSnapshot();
+    }
+
+    // 仅在快照比当前数据新且账号不冲突时采用；返回是否已应用
+    function applyQuotaSnapshot(raw) {
+      if (!raw) return false;
+      var snap;
+      try { snap = JSON.parse(raw); } catch (_) { return false; }
+      if (!snap || snap.v !== 1 || typeof snap.ts !== 'number' || !Number.isFinite(snap.ts)) return false;
+      if (!Array.isArray(snap.allBuckets) || !snap.allBuckets.length) return false;
+      if (Date.now() - snap.ts > QUOTA_SNAPSHOT_MAX_AGE_MS) return false;
+      if (snap.ts <= weeklyQuotaStore.updatedAt) return false;
+      var curTag = hashAccount(equivUpState.user && equivUpState.user.email);
+      var snapTag = typeof snap.account === 'string' ? snap.account : '';
+      if (curTag && snapTag && curTag !== snapTag) return false;
+      weeklyQuotaStore.byModelBase = snap.byModelBase && typeof snap.byModelBase === 'object' ? snap.byModelBase : {};
+      weeklyQuotaStore.byFamily = snap.byFamily && typeof snap.byFamily === 'object' ? snap.byFamily : {};
+      weeklyQuotaStore.allBuckets = snap.allBuckets;
+      weeklyQuotaStore.geminiWeeklyRaw = snap.geminiWeeklyRaw && typeof snap.geminiWeeklyRaw === 'object' ? snap.geminiWeeklyRaw : null;
+      weeklyQuotaStore.updatedAt = snap.ts;
+      weeklyQuotaStore.accountTag = snapTag;
+      weeklyQuotaStore.version += 1;
+      return true;
+    }
+
+    function hydrateQuotaFromSnapshot() {
+      try {
+        return applyQuotaSnapshot(w.localStorage ? w.localStorage.getItem(QUOTA_SNAPSHOT_KEY) : null);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // 账号确认后调用：若当前数据属于其他账号，立即丢弃，等待原生响应
+    function reconcileQuotaAccount(email) {
+      var tag = hashAccount(email);
+      if (!tag || !weeklyQuotaStore.accountTag || tag === weeklyQuotaStore.accountTag) return false;
+      clearWeeklyQuotaStore();
+      return true;
+    }
+
+    function formatQuotaAge(ts) {
+      if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return '';
+      var mins = Math.floor((Date.now() - ts) / 60000);
+      if (mins < 2) return '';
+      if (mins < 60) return mins + ' 分钟前更新';
+      var hours = Math.floor(mins / 60);
+      if (hours < 24) return hours + ' 小时前更新';
+      return Math.floor(hours / 24) + ' 天前更新';
+    }
+
     function readBridgeGeminiWeeklyFallback() {
       try {
         if (!w.sessionStorage) return null;
@@ -600,6 +704,7 @@
                   };
                   equivUpState.userSeq += 1;
                   publishEquivUp();
+                  if (reconcileQuotaAccount(email)) scheduleScan();
                 }, function (err) {
                   var code = err && typeof err === 'object' ? err.code : undefined;
                   var msg = String((err && err.message) || '');
@@ -617,6 +722,7 @@
                 var p = Reflect.apply(orig, target, arguments);
                 Promise.resolve(p).then(function (res) {
                   if (ingestWeeklyQuotaSummary(res)) {
+                    markLiveQuotaIngested();
                     scheduleScan();
                   }
                 }, function () {});
@@ -633,11 +739,8 @@
               return function () {
                 var p = Reflect.apply(orig, target, arguments);
                 Promise.resolve(p).then(function () {
-                  weeklyQuotaStore.byModelBase = {};
-                  weeklyQuotaStore.byFamily = {};
-                  weeklyQuotaStore.allBuckets = [];
-                  weeklyQuotaStore.geminiWeeklyRaw = null;
-                  weeklyQuotaStore.version += 1;
+                  clearWeeklyQuotaStore();
+                  removeQuotaSnapshot();
                   equivUpState.signOutAt = Date.now();
                   equivUpState.signOutSeq += 1;
                   publishEquivUp();
@@ -2548,9 +2651,10 @@
           }));
         }
         var resetHint = item.resetTimeMs ? formatResetCountdown(item.resetTimeMs) : '';
+        var ageHint = item.placeholder ? '' : formatQuotaAge(weeklyQuotaStore.updatedAt);
         var metaText = item.placeholder
           ? '等待同步额度数据'
-          : ('剩余 ' + item.percent + '%' + (resetHint ? (' · ' + resetHint) : ''));
+          : ('剩余 ' + item.percent + '%' + (resetHint ? (' · ' + resetHint) : '') + (ageHint ? (' · ' + ageHint) : ''));
 
         children.push(el('div', {
           className: 'agy-pm-quota-pie' + (item.placeholder ? ' is-placeholder' : ''),
@@ -3142,12 +3246,24 @@
       scheduleScan();
     }
 
+    function onQuotaSnapshotStorage(e) {
+      if (!e || e.key !== QUOTA_SNAPSHOT_KEY) return;
+      if (e.newValue === null) {
+        clearWeeklyQuotaStore();
+        scheduleScan();
+        return;
+      }
+      if (applyQuotaSnapshot(e.newValue)) scheduleScan();
+    }
+
     if (typeof w.addEventListener === 'function') {
       w.addEventListener('load', bootAndScan);
       w.addEventListener('__agy_quota_bridge_v1__', onSiblingQuotaBridge);
       w.addEventListener(DOWN_KEY, onEquivDownUpdate);
+      w.addEventListener('storage', onQuotaSnapshotStorage);
     }
 
+    hydrateQuotaFromSnapshot();
     readEquivCostFromBridge();
     syncQuotaFromSiblingBridge();
     bootAndScan();

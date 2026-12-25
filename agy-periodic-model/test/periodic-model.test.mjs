@@ -39,11 +39,12 @@ function sampleModels() {
   ];
 }
 
-function bootEnv(customCtrl = {}) {
+function bootEnv(customCtrl = {}, { beforeScript } = {}) {
   const dom = new JSDOM('<!doctype html><html class="dark"><body><button data-testid="model-selector-trigger">Gemini 4 Neon High</button></body></html>', {
     url: 'http://127.0.0.1:51917/',
     runScripts: 'outside-only',
   });
+  if (beforeScript) beforeScript(dom);
   const code = fs.readFileSync(PRELOAD_SCRIPT, 'utf8');
   const script = new vm.Script(code, { filename: 'periodic-model-preload.js' });
   script.runInContext(dom.getInternalVMContext());
@@ -854,5 +855,81 @@ test('适配新版无 “4” 模型命名（Gemini Neon/Carbon/Helium/Hydrogen/
     assert.deepEqual(picked, [{ label: 'Gemini Helium (High)', value: 601 }]);
   } finally {
     dom.window.close();
+  }
+});
+
+test('跨窗口额度快照：0 主动请求，旁听结果落盘、新窗口秒显、storage 事件同步、换账号丢弃', async () => {
+  const KEY = '__agy_pm_quota_snapshot_v1__';
+  const pct = (panel) => [...panel.querySelectorAll('[data-testid="agy-pm-quota-pie"]')]
+    .map((p) => p.querySelector('.agy-pm-quota-pie-pct').textContent);
+  const summary = (gemWeekly) => ({
+    response: {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Neon',
+          buckets: [
+            { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: gemWeekly, resetTime: '2099-01-01T00:00:00Z' },
+            { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.5, resetTime: '2099-01-01T00:00:00Z' },
+          ],
+        },
+      ],
+    },
+  });
+
+  // 窗口 A：原生调用被旁听后写入快照，期间补丁自身不发任何请求
+  let calls = 0;
+  const a = bootEnv();
+  let snapshotRaw;
+  try {
+    const client = {
+      async getUserStatus() { return { userStatus: { email: 'me@example.com' } }; },
+      async retrieveUserQuotaSummary() { calls++; return summary(0.3); },
+    };
+    const decorated = a.dom.window.__JETSKI_LS_CLIENT_DECORATOR__(client);
+    await decorated.getUserStatus();
+    await decorated.retrieveUserQuotaSummary();
+    await new Promise((r) => setTimeout(r, 20));
+    a.dom.window.__AGY_PERIODIC_MODEL_API__.scanPanels();
+    assert.equal(calls, 1, '补丁不得自行发起额度请求');
+    snapshotRaw = a.dom.window.localStorage.getItem(KEY);
+    assert.ok(snapshotRaw, '旁听成功后应写入快照');
+    assert.doesNotMatch(snapshotRaw, /me@example\.com/, '快照不得包含明文邮箱');
+  } finally {
+    a.dom.window.close();
+  }
+
+  // 窗口 B：启动即用快照填充，不再显示占位符
+  const b = bootEnv({}, { beforeScript: (dom) => dom.window.localStorage.setItem(KEY, snapshotRaw) });
+  try {
+    assert.deepEqual(pct(b.panel), ['30%', '50%']);
+
+    // 其他窗口写入更新的快照 -> storage 事件即时同步
+    const newer = JSON.parse(snapshotRaw);
+    newer.ts += 1000;
+    newer.allBuckets[0].percent = 25;
+    newer.allBuckets[0].fraction = 0.25;
+    b.dom.window.dispatchEvent(new b.dom.window.StorageEvent('storage', { key: KEY, newValue: JSON.stringify(newer) }));
+    b.dom.window.__AGY_PERIODIC_MODEL_API__.scanPanels();
+    assert.deepEqual(pct(b.panel), ['25%', '50%']);
+
+    // 更旧的快照不得覆盖
+    const older = JSON.parse(snapshotRaw);
+    older.ts -= 1000;
+    older.allBuckets[0].percent = 99;
+    b.dom.window.dispatchEvent(new b.dom.window.StorageEvent('storage', { key: KEY, newValue: JSON.stringify(older) }));
+    b.dom.window.__AGY_PERIODIC_MODEL_API__.scanPanels();
+    assert.deepEqual(pct(b.panel), ['25%', '50%']);
+
+    // 当前窗口确认是另一个账号 -> 丢弃快照数据回到占位
+    const decorated = b.dom.window.__JETSKI_LS_CLIENT_DECORATOR__({
+      async getUserStatus() { return { userStatus: { email: 'other@example.com' } }; },
+    });
+    await decorated.getUserStatus();
+    await new Promise((r) => setTimeout(r, 20));
+    b.dom.window.__AGY_PERIODIC_MODEL_API__.scanPanels();
+    assert.deepEqual(pct(b.panel), ['--', '--', '--', '--']);
+  } finally {
+    b.dom.window.close();
   }
 });

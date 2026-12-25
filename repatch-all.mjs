@@ -1,4 +1,4 @@
-// Antigravity 九补丁联合编排器（汉化/周额度/文件菜单/实时 Tokens/周期表/通知跳转/中文标题/中文步骤/压缩自动重命名）
+// Antigravity 十补丁联合编排器（周额度/文件菜单/实时 Tokens/周期表/通知跳转/星喵主题挂件/中文标题/中文步骤/压缩自动重命名；汉化 zh-cn 已弃用，默认不启用）
 // 用法：
 //   node repatch-all.mjs [patch] [--only <id1,id2> | --exclude <id1,id2>] [--dry-only] [--no-relaunch] [--no-lint]
 //   node repatch-all.mjs check [--json]
@@ -84,12 +84,29 @@ import {
   installPlugin as installCompactRetitlePlugin,
   uninstallPlugin as uninstallCompactRetitlePlugin,
 } from './agy-compact-retitle/scripts/install-plugin.mjs';
+import {
+  MARK_BEGIN as STARLIGHT_NEKO_BEGIN, MARK_END as STARLIGHT_NEKO_END,
+  PRELOAD_SCRIPT as STARLIGHT_NEKO_PRELOAD_SCRIPT,
+  CHIBI_ASSET as STARLIGHT_NEKO_CHIBI_ASSET,
+} from './agy-starlight-neko/patcher/lib/common.mjs';
+import {
+  stripStarlightNekoBlock, buildStarlightNekoBlock,
+} from './agy-starlight-neko/patcher/patch.mjs';
+import {
+  THEME_SRC_ROOT as STARLIGHT_THEME_SRC_ROOT,
+  DEFAULT_THEME_DEST as DEFAULT_STARLIGHT_THEME_DEST,
+  THEME_RUNTIME_FILES as STARLIGHT_THEME_FILES,
+  inspectThemePlugin as inspectStarlightThemePlugin,
+  installThemePlugin as installStarlightThemePlugin,
+  uninstallThemePlugin as uninstallStarlightThemePlugin,
+} from './agy-starlight-neko/scripts/install-theme.mjs';
 
 const asar = loadDep('@electron/asar');
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ZH_DIR = path.join(ROOT_DIR, 'agy-zh-cn');
 const COMPACT_RETITLE_DIR = path.join(ROOT_DIR, 'agy-compact-retitle');
 const COMPACT_RETITLE_DEST = process.env.AGY_COMPACT_RETITLE_DEST || DEFAULT_COMPACT_RETITLE_DEST;
+const STARLIGHT_THEME_DEST = process.env.AGY_STARLIGHT_THEME_DEST || DEFAULT_STARLIGHT_THEME_DEST;
 const BACKUP_DIR = process.env.AGY_BACKUP_DIR || path.join(ROOT_DIR, '.backup');
 const LS_TITLE_META_FILE = path.join(BACKUP_DIR, 'language_server.title-meta.json');
 const LS_STEPS_META_FILE = path.join(BACKUP_DIR, 'language_server.steps-meta.json');
@@ -131,18 +148,23 @@ async function waitAllClosed(timeoutMs = WAIT_EXIT_TIMEOUT_MS) {
 }
 
 export const PATCH_REGISTRY = [
-  { id: 'zh-cn', name: '汉化补丁', moduleDir: 'agy-zh-cn', target: 'asar', needsRestart: true },
+  // zh-cn 已弃用：官方已内置简体中文（Ctrl+Alt+Shift+L 切换），本补丁不再维护词典，默认不启用，仅可用 --only zh-cn 显式启用。
+  { id: 'zh-cn', name: '汉化补丁（已弃用）', moduleDir: 'agy-zh-cn', target: 'asar', needsRestart: true, deprecated: true },
   { id: 'weekly-quota', name: '周额度补丁', moduleDir: 'agy-weekly-quota', target: 'asar', needsRestart: true },
   { id: 'file-menu', name: '文件菜单补丁', moduleDir: 'agy-file-menu', target: 'asar', needsRestart: true },
   { id: 'token-meter', name: 'Tokens 补丁', moduleDir: 'agy-token-meter', target: 'asar', needsRestart: true },
   { id: 'periodic-model', name: '周期表补丁', moduleDir: 'agy-periodic-model', target: 'asar', needsRestart: true },
   { id: 'win-notify', name: '通知跳转补丁', moduleDir: 'agy-win-notify', target: 'asar', needsRestart: true },
+  { id: 'starlight-neko', name: '星喵主题与挂件', moduleDir: 'agy-starlight-neko', target: 'asar', needsRestart: true },
   { id: 'zh-title', name: '中文标题补丁', moduleDir: 'agy-zh-title', target: 'ls', needsRestart: true },
   { id: 'zh-steps', name: '中文步骤补丁', moduleDir: 'agy-zh-steps', target: 'ls', needsRestart: true },
   { id: 'compact-retitle', name: '压缩自动重命名', moduleDir: 'agy-compact-retitle', target: 'plugin', needsRestart: false },
 ];
 
 export const ALL_PATCH_IDS = PATCH_REGISTRY.map((p) => p.id);
+export const DEPRECATED_PATCH_IDS = PATCH_REGISTRY.filter((p) => p.deprecated).map((p) => p.id);
+// 默认集合（全量生效 / --exclude 的基准）不含已弃用补丁
+export const DEFAULT_PATCH_IDS = PATCH_REGISTRY.filter((p) => !p.deprecated).map((p) => p.id);
 const PATCH_BY_ID = new Map(PATCH_REGISTRY.map((p) => [p.id, p]));
 const ASAR_PATCH_IDS = PATCH_REGISTRY.filter((p) => p.target === 'asar').map((p) => p.id);
 
@@ -193,13 +215,13 @@ export function resolveSelectedPatches({ only, exclude } = {}) {
   }
   if (hasExclude) {
     const excludeSet = new Set(parseIdList(exclude));
-    const selected = ALL_PATCH_IDS.filter((id) => !excludeSet.has(id));
+    const selected = DEFAULT_PATCH_IDS.filter((id) => !excludeSet.has(id));
     if (selected.length === 0) {
       throw new Error('通过 --exclude 排除后剩余补丁集合为空');
     }
     return selected;
   }
-  return [...ALL_PATCH_IDS];
+  return [...DEFAULT_PATCH_IDS];
 }
 
 export function extractListArg(argv, flagName) {
@@ -259,6 +281,7 @@ export function inspectState() {
   const tokenMeterPatched = raw.includes(TOKEN_METER_BEGIN) && raw.includes(TOKEN_METER_MAIN_BEGIN);
   const periodicModelPatched = raw.includes(PERIODIC_MODEL_BEGIN) && raw.includes(PERIODIC_MODEL_MAIN_BEGIN);
   const winNotifyPatched = raw.includes(WIN_NOTIFY_MAIN_BEGIN);
+  const starlightNekoPreloadPatched = raw.includes(STARLIGHT_NEKO_BEGIN);
   const anyPatched = ANY_PATCH_RE.test(raw);
   const dictPath = defaultDictPath(ZH_DIR);
   const dict = fs.existsSync(dictPath) ? JSON.parse(fs.readFileSync(dictPath, 'utf8')) : null;
@@ -304,13 +327,31 @@ export function inspectState() {
     };
   }
 
+  let starlightThemeInfo;
+  try {
+    starlightThemeInfo = inspectStarlightThemePlugin(STARLIGHT_THEME_DEST);
+  } catch {
+    starlightThemeInfo = {
+      status: 'error',
+      installed: false,
+      dest: STARLIGHT_THEME_DEST,
+      missingFiles: [],
+      outdatedFiles: [],
+    };
+  }
+  const starlightNekoPatched = starlightNekoPreloadPatched && starlightThemeInfo.installed;
+  const starlightNekoStatus = starlightNekoPatched
+    ? 'patched'
+    : (starlightNekoPreloadPatched || starlightThemeInfo.status !== 'not_installed' ? 'outdated' : 'unpatched');
+
   const runningAppProcs = runningCount(EXE);
   const runningLsProcs = runningLsCount(LS_EXE);
 
   const patches = {
     'zh-cn': {
       id: 'zh-cn',
-      name: '汉化补丁',
+      name: '汉化补丁（已弃用）',
+      deprecated: true,
       target: 'asar',
       installed: zhPatched,
       status: zhPatched ? 'patched' : 'unpatched',
@@ -350,6 +391,16 @@ export function inspectState() {
       installed: winNotifyPatched,
       status: winNotifyPatched ? 'patched' : 'unpatched',
     },
+    'starlight-neko': {
+      id: 'starlight-neko',
+      name: '星喵主题与挂件',
+      target: 'asar',
+      installed: starlightNekoPatched,
+      status: starlightNekoStatus,
+      preloadPatched: starlightNekoPreloadPatched,
+      themeStatus: starlightThemeInfo.status,
+      themeDest: starlightThemeInfo.dest,
+    },
     'zh-title': {
       id: 'zh-title',
       name: '中文标题补丁',
@@ -387,6 +438,10 @@ export function inspectState() {
     tokenMeterPatched,
     periodicModelPatched,
     winNotifyPatched,
+    starlightNekoPatched,
+    starlightNekoPreloadPatched,
+    starlightThemeStatus: starlightThemeInfo.status,
+    starlightThemeDest: starlightThemeInfo.dest,
     zhTitleStatus,
     zhTitlePatched: zhTitleStatus === 'patched',
     zhTitleOffset,
@@ -416,6 +471,7 @@ function isPatchPresent(id, st) {
   if (id === 'zh-title') return st.zhTitleStatus === 'outdated_patch';
   if (id === 'zh-steps') return ['partial', 'outdated_patch'].includes(st.zhStepsStatus);
   if (id === 'compact-retitle') return st.compactRetitleStatus !== 'not_installed';
+  if (id === 'starlight-neko') return st.starlightNekoPreloadPatched || st.starlightThemeStatus !== 'not_installed';
   return false;
 }
 
@@ -451,7 +507,7 @@ function ensureCleanBackupIfUnpatched(version) {
   log(`已备份纯净原包到 ${backupFile}`);
 }
 
-export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = false } = {}) {
+export async function applyCombinedPatch({ selected = DEFAULT_PATCH_IDS, dryRun = false } = {}) {
   const sel = new Set(selected.map(normalizePatchId));
   if (sel.size === 0) throw new Error('补丁集合为空，无法执行合并注入');
 
@@ -484,13 +540,14 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
       if (!fs.existsSync(preloadFile)) throw new Error(`包内未找到 ${PRELOAD}`);
       if (!fs.existsSync(mainFile)) throw new Error(`包内未找到 ${MAIN_JS}`);
 
-      const clean = stripPeriodicModelBlock(stripTokenMeterBlock(stripFileMenuBlock(stripQuotaBlock(stripZhBlock(fs.readFileSync(preloadFile, 'utf8'))))));
+      const clean = stripStarlightNekoBlock(stripPeriodicModelBlock(stripTokenMeterBlock(stripFileMenuBlock(stripQuotaBlock(stripZhBlock(fs.readFileSync(preloadFile, 'utf8')))))));
       if (
         clean.includes(ZH_BEGIN) || clean.includes(ZH_END)
         || clean.includes(QUOTA_BEGIN) || clean.includes(QUOTA_END)
         || clean.includes(FILE_MENU_BEGIN) || clean.includes(FILE_MENU_END)
         || clean.includes(TOKEN_METER_BEGIN) || clean.includes(TOKEN_METER_END)
         || clean.includes(PERIODIC_MODEL_BEGIN) || clean.includes(PERIODIC_MODEL_END)
+        || clean.includes(STARLIGHT_NEKO_BEGIN) || clean.includes(STARLIGHT_NEKO_END)
         || ANY_PATCH_RE.test(clean)
       ) {
         throw new Error('preload.js 中的旧补丁块不完整或存在残留标记，无法安全剥离');
@@ -502,6 +559,7 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
       if (sel.has('file-menu')) merged += buildFileMenuBlock(FILE_MENU_PRELOAD_SCRIPT);
       if (sel.has('token-meter')) merged += buildTokenMeterBlock(TOKEN_METER_PRELOAD_SCRIPT);
       if (sel.has('periodic-model')) merged += buildPeriodicModelBlock(PERIODIC_MODEL_PRELOAD_SCRIPT);
+      if (sel.has('starlight-neko')) merged += buildStarlightNekoBlock(STARLIGHT_NEKO_PRELOAD_SCRIPT, STARLIGHT_NEKO_CHIBI_ASSET);
       fs.writeFileSync(preloadFile, merged);
       execFileSync(process.execPath, ['--check', preloadFile], { stdio: 'pipe' });
 
@@ -546,6 +604,7 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
         { id: 'file-menu', marker: FILE_MENU_BEGIN, label: '文件右键菜单 preload' },
         { id: 'token-meter', marker: TOKEN_METER_BEGIN, label: '实时 Tokens preload' },
         { id: 'periodic-model', marker: PERIODIC_MODEL_BEGIN, label: '周期表模型选择器 preload' },
+        { id: 'starlight-neko', marker: STARLIGHT_NEKO_BEGIN, label: '星喵输入框挂件 preload' },
       ];
       const mainChecks = [
         { id: 'zh-cn', marker: ZH_MAIN_BEGIN, label: '汉化 sidecar main' },
@@ -634,6 +693,14 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
         if (res.removed) log(`已卸载未选中的原生插件目录：${res.dest}`);
       }
 
+      if (sel.has('starlight-neko')) {
+        const res = installStarlightThemePlugin(STARLIGHT_THEME_DEST);
+        log(`星喵主题插件 starlight-neko-theme 已同步（${res.files.length} 个文件 -> ${res.dest}）`);
+      } else {
+        const res = uninstallStarlightThemePlugin(STARLIGHT_THEME_DEST);
+        if (res.removed) log(`已卸载未选中的星喵主题插件目录：${res.dest}`);
+      }
+
       const after = inspectState();
       for (const id of ALL_PATCH_IDS) {
         const want = sel.has(id);
@@ -645,7 +712,7 @@ export async function applyCombinedPatch({ selected = ALL_PATCH_IDS, dryRun = fa
       const asarText = selectedAsar.length > 0 ? `，共校验 ${cmpFiles} 个 asar 文件` : '';
       log(`补丁同步完成（Antigravity ${version}，已启用 ${sel.size}/${ALL_PATCH_IDS.length} 项${asarText}${lsOffsetText}${stepsText}）`);
       if (sel.has('zh-cn')) {
-        log('提示：默认使用插件全量汉化，未开启官方中文；如需开启官方内置中文，在客户端内按 Ctrl+Alt+Shift+L 即可随时热切换。');
+        log('提示：已启用弃用的插件汉化（zh-cn），它不再维护；推荐在客户端内按 Ctrl+Alt+Shift+L 开启官方内置中文。');
       }
     } else {
       const asarText = selectedAsar.length > 0 ? `，共校验 ${cmpFiles} 个 asar 文件` : '，跳过 asar 重打包';
@@ -662,7 +729,8 @@ export async function restoreCleanOriginal({ dryRun = false } = {}) {
   const needLsTitleRestore = st.zhTitleStatus === 'patched' || st.zhTitleStatus === 'outdated_patch';
   const needLsStepsRestore = ['patched', 'partial', 'outdated_patch'].includes(st.zhStepsStatus);
   const needCompactRestore = st.compactRetitleStatus !== 'not_installed';
-  if (!needAsarRestore && !needLsTitleRestore && !needLsStepsRestore && !needCompactRestore) {
+  const needStarlightThemeRestore = st.starlightThemeStatus !== 'not_installed';
+  if (!needAsarRestore && !needLsTitleRestore && !needLsStepsRestore && !needCompactRestore && !needStarlightThemeRestore) {
     log('当前未注入或安装任何补丁，无需还原');
     return;
   }
@@ -700,9 +768,17 @@ export async function restoreCleanOriginal({ dryRun = false } = {}) {
       log(`还原 dry-run：将移除原生插件目录 ${COMPACT_RETITLE_DEST}`);
     }
   }
+  if (needStarlightThemeRestore) {
+    if (!dryRun) {
+      uninstallStarlightThemePlugin(STARLIGHT_THEME_DEST);
+      log(`已移除星喵主题插件目录：${STARLIGHT_THEME_DEST}`);
+    } else {
+      log(`还原 dry-run：将移除星喵主题插件目录 ${STARLIGHT_THEME_DEST}`);
+    }
+  }
 }
 
-export function runPreflight({ selected = ALL_PATCH_IDS, skipLint = false } = {}) {
+export function runPreflight({ selected = DEFAULT_PATCH_IDS, skipLint = false } = {}) {
   const sel = new Set(selected.map(normalizePatchId));
   const checks = [];
 
@@ -802,6 +878,21 @@ export function runPreflight({ selected = ALL_PATCH_IDS, skipLint = false } = {}
     });
   }
 
+  if (sel.has('starlight-neko')) {
+    checks.push(() => {
+      if (!fs.existsSync(STARLIGHT_NEKO_PRELOAD_SCRIPT)) throw new Error(`找不到星喵挂件 preload 脚本：${STARLIGHT_NEKO_PRELOAD_SCRIPT}`);
+      if (!fs.existsSync(STARLIGHT_NEKO_CHIBI_ASSET)) throw new Error(`找不到星喵挂件贴图资源：${STARLIGHT_NEKO_CHIBI_ASSET}`);
+      execFileSync(process.execPath, ['--check', STARLIGHT_NEKO_PRELOAD_SCRIPT], { stdio: 'pipe' });
+      for (const rel of STARLIGHT_THEME_FILES) {
+        const full = path.join(STARLIGHT_THEME_SRC_ROOT, rel);
+        if (!fs.existsSync(full)) throw new Error(`找不到星喵主题资源文件：${full}`);
+        if (rel.endsWith('.json')) JSON.parse(fs.readFileSync(full, 'utf8'));
+      }
+      const tst = inspectStarlightThemePlugin(STARLIGHT_THEME_DEST);
+      return `星喵主题与输入框挂件校验：通过（${STARLIGHT_THEME_FILES.length} 个主题文件，当前主题状态 ${tst.status}）`;
+    });
+  }
+
   if (sel.has('compact-retitle')) {
     checks.push(() => {
       for (const rel of COMPACT_RETITLE_FILES) {
@@ -884,19 +975,20 @@ function formatCheckOutput(st) {
     error: '检查失败',
   }[st.compactRetitleStatus] || st.compactRetitleStatus);
 
-  console.log(`客户端版本：${st.version}（词典基准版本：${st.dictVersion || '未知'}）`);
-  console.log(`汉化补丁（zh-cn）          ：${st.zhPatched ? '已注入' : '未注入'}`);
+  console.log(`客户端版本：${st.version}`);
+  console.log(`汉化补丁（zh-cn，已弃用）  ：${st.zhPatched ? `已注入（词典基准 ${st.dictVersion || '未知'}，不再维护）` : '未注入'}`);
   console.log(`周额度补丁（weekly-quota）  ：${st.quotaPatched ? '已注入' : '未注入'}`);
   console.log(`文件菜单补丁（file-menu）   ：${st.fileMenuPatched ? '已注入' : '未注入'}`);
   console.log(`Tokens 补丁（token-meter）  ：${st.tokenMeterPatched ? '已注入' : '未注入'}`);
   console.log(`周期表补丁（periodic-model）：${st.periodicModelPatched ? '已注入' : '未注入'}`);
   console.log(`通知跳转补丁（win-notify）  ：${st.winNotifyPatched ? '已注入' : '未注入'}`);
+  console.log(`星喵主题挂件（starlight-neko）：${st.starlightNekoPatched ? '已生效（挂件 + 星空主题）' : (st.starlightNekoPreloadPatched ? `挂件已注入，主题状态 ${st.starlightThemeStatus}` : (st.starlightThemeStatus !== 'not_installed' ? `仅主题存在（${st.starlightThemeStatus}），挂件未注入` : '未安装'))}`);
   console.log(`中文标题补丁（zh-title）    ：${zhTitleText}`);
   console.log(`中文步骤补丁（zh-steps）    ：${zhStepsText}`);
   console.log(`压缩重命名（compact-retitle）：${compactText}`);
   console.log(`共享纯净备份（${st.backupDir}）：${st.backups.length ? st.backups.map((b) => `${b.version}${b.matches ? '（匹配）' : '（旧版）'}`).join('，') : '无'}`);
-  if (st.dictVersion && st.dictVersion !== st.version) {
-    console.log(`提示：客户端已升级至 ${st.version}（词典基准为 ${st.dictVersion}），重打补丁可立即恢复既有功能；若发现新英文可再执行增量补译。`);
+  if (st.zhPatched) {
+    console.log('提示：插件汉化（zh-cn）已弃用且不再补译，下次全量重打会自动移除；如需保留请用 --only 显式包含 zh-cn，推荐改用官方中文（Ctrl+Alt+Shift+L）。');
   }
 }
 
@@ -1131,7 +1223,7 @@ async function main() {
   const hasFilter = onlyRaw !== undefined || excludeRaw !== undefined;
   const parsedSelection = hasFilter
     ? resolveSelectedPatches({ only: onlyRaw, exclude: excludeRaw })
-    : [...ALL_PATCH_IDS];
+    : [...DEFAULT_PATCH_IDS];
 
   // 后台脱离 Worker 执行分支
   if (args.has('--worker')) {
@@ -1165,8 +1257,12 @@ async function main() {
     runPreflight({ selected: parsedSelection, skipLint });
     await applyCombinedPatch({ selected: parsedSelection, dryRun: true });
     console.log(`合并与同步预检通过（计划启用 ${parsedSelection.length}/${ALL_PATCH_IDS.length} 项：${parsedSelection.join(', ')}）`);
+    const deprecatedPicked = parsedSelection.filter((id) => DEPRECATED_PATCH_IDS.includes(id));
+    if (deprecatedPicked.length) {
+      console.log(`提示：${deprecatedPicked.join(', ')} 已弃用且不再维护，客户端升级后可能出现漏译或失效；推荐改用官方内置中文（Ctrl+Alt+Shift+L）。`);
+    }
     if (st.dictVersion && st.dictVersion !== st.version && parsedSelection.includes('zh-cn')) {
-      console.log(`提示：检测到客户端新版本 ${st.version}（词典基准 ${st.dictVersion}），本次将直接恢复已选补丁并按需建立 ${st.version} 纯净备份。`);
+      console.log(`提示：弃用的汉化词典基准为 ${st.dictVersion}，当前客户端 ${st.version} 的新增文字不会再补译。`);
     }
     needsBinaryWrite = computePatchNeedsBinaryWrite(parsedSelection, st);
   } else {
@@ -1260,7 +1356,7 @@ async function main() {
   console.log(`\n已在后台准备就绪（PID=${pid}，等待窗口最长 ${formatWaitWindow(WAIT_EXIT_TIMEOUT_MS)}），当前检测到 ${activeAppProcs} 个 Antigravity 进程、${activeLsProcs} 个 language_server 进程。`);
   console.log(`请关闭所有 Antigravity 窗口，待全部进程彻底关闭后约 3～5 秒内将自动完成${action === 'patch' ? '补丁同步' : '还原'}并重新打开应用。`);
   if (action === 'patch' && parsedSelection.includes('zh-cn')) {
-    console.log('提示：默认使用插件全量汉化，未开启官方中文；如需开启官方内置中文，在客户端内按 Ctrl+Alt+Shift+L 即可随时热切换。');
+    console.log('提示：已启用弃用的插件汉化（zh-cn）；开启官方内置中文后它只做补漏，在客户端内按 Ctrl+Alt+Shift+L 即可热切换。');
   }
   console.log(`日志文件：${LOG_FILE}`);
 }

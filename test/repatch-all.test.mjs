@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { TEMP_ROOT } from '../agy-zh-cn/patcher/lib/app.mjs';
 import {
   ALL_PATCH_IDS,
+  DEFAULT_PATCH_IDS,
+  DEPRECATED_PATCH_IDS,
   PATCH_REGISTRY,
   WAIT_EXIT_TIMEOUT_MS,
   checkRemoteUpdate,
@@ -26,11 +28,13 @@ import {
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('PATCH_REGISTRY 注册完整 9 项补丁且 ID 唯一', () => {
-  assert.equal(PATCH_REGISTRY.length, 9);
-  assert.equal(new Set(ALL_PATCH_IDS).size, 9);
+test('PATCH_REGISTRY 注册完整 10 项补丁且 ID 唯一', () => {
+  assert.equal(PATCH_REGISTRY.length, 10);
+  assert.equal(new Set(ALL_PATCH_IDS).size, 10);
   assert.ok(ALL_PATCH_IDS.includes('compact-retitle'));
+  assert.ok(ALL_PATCH_IDS.includes('starlight-neko'));
   assert.equal(PATCH_REGISTRY.find((p) => p.id === 'compact-retitle')?.needsRestart, false);
+  assert.equal(PATCH_REGISTRY.find((p) => p.id === 'starlight-neko')?.needsRestart, true);
 });
 
 test('WAIT_EXIT_TIMEOUT_MS 统一设定为 12 小时并正确格式化等待窗口', () => {
@@ -48,21 +52,23 @@ test('normalizePatchId 支持短 ID 与 agy- 前缀，非法 ID 明确报错', (
 });
 
 test('resolveSelectedPatches 支持 --only / --exclude 筛选与互斥/空集校验', () => {
-  assert.deepEqual(resolveSelectedPatches(), ALL_PATCH_IDS);
+  assert.deepEqual(DEPRECATED_PATCH_IDS, ['zh-cn']);
+  assert.deepEqual(resolveSelectedPatches(), DEFAULT_PATCH_IDS);
+  assert.ok(!resolveSelectedPatches().includes('zh-cn'));
   assert.deepEqual(
     resolveSelectedPatches({ only: 'agy-compact-retitle, zh-cn' }),
     ['zh-cn', 'compact-retitle'],
   );
   assert.deepEqual(
     resolveSelectedPatches({ exclude: ['zh-steps', 'agy-zh-title'] }),
-    ALL_PATCH_IDS.filter((id) => id !== 'zh-steps' && id !== 'zh-title'),
+    DEFAULT_PATCH_IDS.filter((id) => id !== 'zh-steps' && id !== 'zh-title'),
   );
   assert.throws(
     () => resolveSelectedPatches({ only: 'zh-cn', exclude: 'win-notify' }),
     /不能同时使用/,
   );
   assert.throws(() => resolveSelectedPatches({ only: '' }), /未选中任何有效补丁/);
-  assert.throws(() => resolveSelectedPatches({ exclude: ALL_PATCH_IDS }), /为空/);
+  assert.throws(() => resolveSelectedPatches({ exclude: DEFAULT_PATCH_IDS }), /为空/);
 });
 
 test('extractListArg 兼容空格传参、等号传参及重复参数', () => {
@@ -122,7 +128,7 @@ test('compact-retitle inspectPlugin / installPlugin / uninstallPlugin 生命周�
   assert.equal(fs.existsSync(path.join(srcRoot, 'plugin.json')), true);
 });
 
-test('子进程运行 node repatch-all.mjs check --json 返回合法 JSON 且包含全部 9 项补丁状态', () => {
+test('子进程运行 node repatch-all.mjs check --json 返回合法 JSON 且包含全部 10 项补丁状态', () => {
   const out = execFileSync(process.execPath, [path.join(ROOT_DIR, 'repatch-all.mjs'), 'check', '--json'], {
     encoding: 'utf8',
     cwd: ROOT_DIR,
